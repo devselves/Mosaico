@@ -9,6 +9,25 @@ Read-only checks made on 2026-11-28. Nothing was written to the device.
 | USB-C | Espressif USB-Serial-JTAG, VID `0x303a` PID `0x1001`, product name `ESP-Mosaico-Claw`. Shows up as `/dev/cu.usbmodem<serial>`. The console is silent at 115200 while idle. Flashing works over this cable with no adapter. |
 | Wi-Fi | Station mode on our hotspot. The board shows its address on the AI Model screen; below it is `<device-ip>`. |
 
+## Hardware
+
+From the board README in the firmware source ([esp-mosaico/esp-mosaico-claw](https://github.com/esp-mosaico/esp-mosaico-claw), `boards/esp_mosaico/README.md`, commit `1074bac`). Not tested on our unit.
+
+| Function | Part |
+|---|---|
+| Chip | ESP32-S31 |
+| Display | CO5300, 480 × 480, QSPI |
+| Touch | CST9217 |
+| Audio | ES8311, onboard microphone and speaker |
+| Motion | BMI270 6-axis IMU |
+| Magnetic | 2 × BMM150 |
+| Battery | BQ27220 fuel gauge, 65 mAh cell |
+| Storage | SPI NAND |
+| Input and feedback | AI button (GPIO 7) and BOOT button (GPIO 61), vibration motor (GPIO 8) |
+| Expansion | two hot-pluggable slots; the camera works only in the left slot; modules identify themselves by an I2C EEPROM (`0x50` left, `0x51` right) |
+
+There is no camera on the core board; ours comes from the left-slot camera module.
+
 ## Firmware: ESP-Claw
 
 An on-device AI agent firmware with a web UI ("ESP-MOSAICO Settings") and an HTTP API. **The API has no login.**
@@ -32,16 +51,25 @@ adc, gpio, i2c, mcpwm, pcnt, rmt, touch, uart, audio, board_manager, button, cam
 
 There is an `http_server` module but no HTTP client module, so the Mac has to call the device rather than the other way round.
 
+From the module READMEs in [espressif/esp-claw](https://github.com/espressif/esp-claw) (`components/lua_modules/`), not tested yet:
+
+- **`http_server`**: `http.app(id)` creates an app; `app:get(path, fn)` and `app:post(path, fn)` add routes served at `/api/lua/<id>/<path>`; `app:mount_static(dir)` serves files at `/lua/<id>/`; `app:serve_forever()` blocks, so the script must run as an async job. A callback returns `nil` (204), a string, `{ json = … }` or `{ body = …, content_type = … }`.
+- **`display`**: `display.open()` returns the screen; draw between `screen:begin()` and `screen:present()`; colors, shapes, text (DFN1 bitmap fonts for non-ASCII), images and raw pixels, touch. Opening it twice raises `display already open`, so it may clash with the stock UI.
+- **`camera`**: `camera.list_devices()`, `camera.open(path, opts)`, `camera.get_frame(timeout)`, then `frame:data()` for the bytes and `frame:info()` for size and pixel format. Release the frame before `camera.close()`.
+- Also documented there: `button`, `event_publisher`, `image` (convert and resize).
+
 ## Skills and events
 
 - A skill is `/skills/<name>/SKILL.md` (JSON front matter with name, description and capability groups, then instructions for the agent) plus Lua scripts in `/skills/<name>/scripts/`. On the board: `ai_create_quick`, `current_weather`, `light_switch`, `plan_mode`, `scheduled_task`.
 - `light_switch` refers to a `board_hardware_info` skill that is not on the board.
 - `/router_rules/router_rules.json` maps events (source, type, key, content) to actions: `run_script`, `run_agent`, `call_cap`, `send_message`. Example: on `boot_completed`, run `led_strip_switch.lua` with arguments (disabled).
+- `run_script` takes `path` (absolute, such as `/fatfs/skills/.../x.lua`), `args` and `async`. A rule can start a script at boot (`source_cap=app_claw`, `event_type=startup`, `event_key=boot_completed`) or on a chat command such as `/run`, with no LLM involved.
 
 ## Not verified yet
 
-- The chip model, and whether an IMU is fitted.
-- Capturing a photo, drawing an image and serving HTTP from Lua: the phase 0 spike.
+- Anything above taken from the firmware source rather than our unit: the chip, the IMU, the Lua APIs.
+- Capturing a photo, drawing on the screen next to the stock UI and serving HTTP from Lua: the phase 0 spike.
+- Whether rule paths under `/fatfs/` and the file API's `/nand` storage are the same files.
 - Whether the `trial` LLM provider works, and English speech recognition quality.
 - Whether the MCP client can be configured at all (the web UI has no settings for it).
 

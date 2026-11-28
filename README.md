@@ -1,8 +1,10 @@
 # Mosaico
 
-ScamSOS with an ESP-Mosaico as its physical companion: the device sees, hears and senses, and the ScamSOS web app is the command centre with a live digital twin of it, a voice agent (Agora) and evidence cases (SekerinShotto).
+ScamSOS with an ESP-Mosaico as its physical companion: the device sees, hears and senses, and the ScamSOS web app is the command centre with a live digital twin of it, a voice agent (Agora) and evidence cases (SekerinShotto). Team members sign in with their devself-team member code.
 
-Status: planning. No code yet.
+Status: the web app in `web/` is the unmodified Agora Next.js quickstart. The ScamSOS features are not built yet.
+
+- [web/](web/): the ScamSOS web app (`cd web && pnpm install && pnpm dev`; credentials in `web/.env.local`, written by `agora project env write .env.local`)
 
 - [plan.md](plan.md): the idea, architecture, phases, risks and open questions
 - [docs/sketches.md](docs/sketches.md): the notebook sketches and reference screenshots the plan came from

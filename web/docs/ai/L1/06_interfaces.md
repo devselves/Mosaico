@@ -84,6 +84,17 @@ No input. Reports whether required config is present, never the values.
 - `200` `{ "status": "ok", "checks": { "agoraAppId": true, "agoraAppCertificate": true }, "time": "..." }`
 - `503` `{ "status": "misconfigured", "checks": { ... false ... }, "time": "..." }` when an Agora env var is missing
 
+### `GET /api/food/log`, `POST /api/food/log`
+
+The session member's food log (docs/contracts.md section 6). `401` without a session.
+
+- `GET ?days=N` (1 to 90, default 30) → `200 { "entries": [FoodLogEntry] }`, newest first, at most 500.
+- `POST { food, servings?, kcal?, at?, place?, source? }` → `201 { "entry" }`.
+  - `food` needs `name` and `source` (`openfoodfacts`, `label` or `manual`); other fields outside the contract are dropped.
+  - `kcal` defaults to `servings × food.kcalPerServing`; without either, it's `400`.
+  - `servings` defaults to 1 (above 0, at most 50); `at` is an ISO time (default now); `source` is `device` or `manual` (default `manual`); `place` is `{ name, lat?, lng? }`.
+  - Anything invalid is `400` with a message.
+
 ### `GET /api/food/barcode/<code>`
 
 Looks up a product on Open Food Facts (docs/contracts.md section 7) and returns a `FoodItem`:

@@ -1347,7 +1347,75 @@ async function verifyBarcodeLookup() {
   }
 }
 
+async function verifyFoodLog() {
+  const { mkdtempSync, rmSync, existsSync } = await import('fs');
+  const { tmpdir } = await import('os');
+  const { join } = await import('path');
+  const { GET, POST } = await import('../app/api/food/log/route');
+  const { closeFoodLog, parseEntry } = await import('../lib/food/log');
+  const { createSession, SESSION_COOKIE: COOKIE } = await import('../lib/auth/session');
+
+  const dir = mkdtempSync(join(tmpdir(), 'mosaico-log-'));
+  const env = { dir: process.env.MOSAICO_DATA_DIR, mock: process.env.MOSAICO_MOCK };
+  process.env.MOSAICO_DATA_DIR = dir;
+  delete process.env.MOSAICO_MOCK;
+  const alice = `${COOKIE}=${createSession('Alice', 'a-code')}`;
+  const bob = `${COOKIE}=${createSession('Bob', 'b-code')}`;
+  const get = (cookie?: string, q = '') =>
+    GET(new NextRequest(`http://localhost:3000/api/food/log${q}`, { headers: cookie ? { cookie } : {} }));
+  const post = (body: unknown, cookie = alice) =>
+    POST(new NextRequest('http://localhost:3000/api/food/log', { method: 'POST', body: JSON.stringify(body), headers: { cookie, 'content-type': 'application/json' } }));
+
+  try {
+    assert((await get()).status === 401, 'the food log should need a session');
+    const added = await post({ food: { name: 'Nutella', brand: 'Ferrero', kcalPerServing: 80, source: 'openfoodfacts', extra: 'x' }, servings: 2, source: 'device', place: { name: 'Grocer', lat: 3.1, lng: 101.6 } });
+    const { entry } = await getJson(added) as { entry: Record<string, unknown> };
+    assert(added.status === 201 && entry.kcal === 160 && entry.memberId === 'Alice', 'kcal should be servings x kcalPerServing, for the session member');
+    assert(!('extra' in (entry.food as object)), 'only the contract food fields should be stored');
+
+    closeFoodLog(); // as a restart would
+    const mine = (await getJson(await get(alice))) as { entries: { id: string }[] };
+    assert(mine.entries.some((e) => e.id === entry.id), 'an entry should still be there after a restart');
+    const theirs = (await getJson(await get(bob))) as { entries: unknown[] };
+    assert(theirs.entries.length === 0, 'another member must not see it');
+    assert(existsSync(join(dir, 'food.db')), 'the log should live in MOSAICO_DATA_DIR');
+
+    assert((await get(alice, '?days=0')).status === 400 && (await get(alice, '?days=91')).status === 400, 'days is 1 to 90');
+    const bad = await POST(new NextRequest('http://localhost:3000/api/food/log', { method: 'POST', body: '{nope', headers: { cookie: alice } }));
+    assert(bad.status === 400, 'a non-JSON body should be 400');
+    for (const [input, why] of [
+      [{ food: { source: 'manual' }, kcal: 1 }, 'a food without a name'],
+      [{ food: { name: 'x', source: 'web' }, kcal: 1 }, 'an unknown food source'],
+      [{ food: { name: 'x', source: 'manual' } }, 'no kcal at all'],
+      [{ food: { name: 'x', source: 'manual' }, kcal: -5 }, 'negative kcal'],
+      [{ food: { name: 'x', source: 'manual' }, kcal: 1, servings: 0 }, 'zero servings'],
+      [{ food: { name: 'x', source: 'manual' }, kcal: 1, at: 'yesterday' }, 'a bad time'],
+      [{ food: { name: 'x', source: 'manual' }, kcal: 1, source: 'phone' }, 'an unknown entry source'],
+    ] as const) {
+      assert(typeof parseEntry(input as never) === 'string', `${why} should be refused`);
+    }
+
+    // Mock mode: a week of entries, in memory only.
+    process.env.MOSAICO_MOCK = '1';
+    const week = (await getJson(await get(alice, '?days=7'))) as { entries: { at: string; memberId: string }[] };
+    const days = new Set(week.entries.map((e) => e.at.slice(0, 10)));
+    assert(week.entries.length >= 15 && days.size >= 6, `mock mode should show a week of entries (got ${week.entries.length} over ${days.size} days)`);
+    assert(week.entries.every((e) => e.memberId === 'Alice'), 'mock entries belong to the member asking');
+    delete process.env.MOSAICO_MOCK;
+    const real = (await getJson(await get(alice))) as { entries: unknown[] };
+    assert(real.entries.length === 1, 'mock entries must never reach the real log');
+  } finally {
+    closeFoodLog();
+    rmSync(dir, { recursive: true, force: true });
+    if (env.dir === undefined) delete process.env.MOSAICO_DATA_DIR;
+    else process.env.MOSAICO_DATA_DIR = env.dir;
+    if (env.mock === undefined) delete process.env.MOSAICO_MOCK;
+    else process.env.MOSAICO_MOCK = env.mock;
+  }
+}
+
 async function main() {
+  await verifyFoodLog();
   await verifyBarcodeLookup();
   await verifyDeviceVoiceBridge();
   await verifyTeamRoutes();

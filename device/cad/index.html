@@ -1,0 +1,709 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESP-Mosaico 3D</title>
+  <style>
+    :root {
+      --bg: #111318;
+      --panel: #1b1f27;
+      --border: #2e3440;
+      --accent: #4fa88b;
+      --accent-hover: #3f8f75;
+      --warn: #f59e0b;
+      --text: #eceff4;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { display: flex; height: 100vh; background: var(--bg); color: var(--text); overflow: hidden; }
+    #sidebar {
+      width: 360px; flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--border);
+      padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+    }
+    h1 { font-size: 1.1rem; font-weight: 700; letter-spacing: -0.02em; }
+    h2 { font-size: 0.8rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+    .badge {
+      font-size: 0.74rem; line-height: 1.45; padding: 8px 10px; border-radius: 6px;
+      background: rgba(245, 158, 11, 0.12); color: var(--warn); border: 1px solid rgba(245, 158, 11, 0.4);
+    }
+    .row { display: flex; align-items: center; gap: 8px; font-size: 0.82rem; cursor: pointer; }
+    .group { display: flex; flex-direction: column; gap: 6px; }
+    label.slider { font-size: 0.8rem; color: var(--muted); display: flex; justify-content: space-between; }
+    label.slider span { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+    input[type="range"], select { width: 100%; }
+    select {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      padding: 6px; border-radius: 6px; font-size: 0.82rem;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.76rem; }
+    td { padding: 3px 2px; vertical-align: middle; }
+    td.name { color: var(--muted); }
+    td input {
+      width: 64px; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 4px; padding: 3px 4px; font-size: 0.76rem; font-variant-numeric: tabular-nums;
+    }
+    .src { font-size: 0.66rem; padding: 1px 5px; border-radius: 8px; white-space: nowrap; }
+    .src.datasheet { background: rgba(79, 168, 139, 0.18); color: #7fd3b4; }
+    .src.wokwi { background: rgba(96, 165, 250, 0.18); color: #93c5fd; }
+    .src.photo, .src.render { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+    .src.guess { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+    .stats {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px;
+      font-size: 0.76rem; line-height: 1.6; color: var(--muted); font-variant-numeric: tabular-nums;
+    }
+    .stats strong { color: var(--text); }
+    .buttons { display: flex; gap: 8px; margin-top: auto; }
+    button {
+      flex: 1; background: var(--accent); color: white; border: none; padding: 10px; border-radius: 6px;
+      font-weight: 600; font-size: 0.84rem; cursor: pointer;
+    }
+    button:hover { background: var(--accent-hover); }
+    button.secondary { background: var(--border); }
+    #viewport { flex: 1; position: relative; min-width: 0; }
+    #overlay {
+      position: absolute; bottom: 14px; left: 14px; padding: 7px 11px; border-radius: 6px; pointer-events: none;
+      background: rgba(27, 31, 39, 0.85); border: 1px solid var(--border); font-size: 0.74rem; color: var(--muted);
+    }
+    @media (max-width: 760px) {
+      body { flex-direction: column-reverse; height: auto; min-height: 100vh; overflow: auto; }
+      #sidebar { width: 100%; border-right: none; border-top: 1px solid var(--border); }
+      #viewport { height: 60vh; flex: none; }
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+        "three-mesh-bvh": "https://unpkg.com/three-mesh-bvh@0.7.8/build/index.module.js",
+        "three-bvh-csg": "https://unpkg.com/three-bvh-csg@0.0.16/build/index.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="sidebar">
+    <h1>ESP-Mosaico 3D</h1>
+    <div class="badge">
+      Estimated dimensions. Espressif publishes no mechanical drawing. Numbers come from the display datasheet,
+      Wokwi's board file and measurements of our photos (see README). Measure anything tagged
+      <b>photo</b>, <b>render</b> or <b>guess</b> with calipers before printing a part that has to fit.
+    </div>
+
+    <div class="group">
+      <h2>Parts</h2>
+      <label class="row"><input type="checkbox" id="showCore" checked /> Core (screen, battery, sockets)</label>
+      <label class="row"><input type="checkbox" id="showCam" checked /> Camera module, left slot</label>
+      <label class="row"><input type="checkbox" id="showBoard" checked /> Module-Interaction board, right slot</label>
+    </div>
+
+    <div class="group">
+      <label class="slider" for="explode">Explode (slide the modules out) <span id="explodeVal">0 mm</span></label>
+      <input type="range" id="explode" min="0" max="30" step="1" value="0" />
+    </div>
+
+    <div class="group">
+      <label class="slider" for="finish">Core housing</label>
+      <select id="finish">
+        <option value="black">Black (our unit)</option>
+        <option value="white">White (Espressif V1.2 renders)</option>
+      </select>
+    </div>
+
+    <div class="group">
+      <h2>Dimensions (mm)</h2>
+      <table id="params"></table>
+    </div>
+
+    <div class="stats" id="stats"></div>
+
+    <div class="buttons">
+      <button id="stlBtn" title="All visible solids in one STL, assembled. A reference body to design around, not a print.">STL</button>
+      <button id="glbBtn" class="secondary" title="Coloured model with screen and board artwork, for viewers and slides.">GLB</button>
+    </div>
+  </div>
+  <div id="viewport"><div id="overlay">Drag to orbit · scroll to zoom · right-drag to pan</div></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+    import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+    import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+    import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
+    import { Brush, Evaluator, SUBTRACTION } from 'three-bvh-csg';
+
+    // Frame: millimetres. X to the right (towards the Module-Interaction slot), Y up (the edge with the AI
+    // button and speaker), Z out of the screen. The core is centred on X and Y; its back face is at Z = 0.
+    //
+    // Every number below has a source tag. Keep README.md's table in step when you change one.
+    //   datasheet: H0216F002AMT004 display spec (cover glass, active area)
+    //   wokwi:     wokwi-boards esp-mosaico board.svg / board.json (outline, glass radius, port and header positions)
+    //   photo:     docs/images 01 and 02, scaled by the 43.3 mm cover glass and the 2.54 mm header pitch
+    //   render:    ratios read off Espressif's V1.2 product renders
+    //   guess:     nothing to measure from; check with calipers
+    const PARAMS = [
+      ['coreW', 'Core width', 44.95, 0.05, 'wokwi'],
+      ['coreH', 'Core height', 44.95, 0.05, 'wokwi'],
+      ['coreT', 'Core thickness', 12.0, 0.1, 'render'],
+      ['coreR', 'Core corner radius', 1.75, 0.05, 'wokwi'],
+      ['glassW', 'Cover glass', 43.3, 0.05, 'datasheet'],
+      ['glassR', 'Glass corner radius', 4.7, 0.1, 'wokwi'],
+      ['activeW', 'Active area', 38.39, 0.01, 'datasheet'],
+      ['portZ', 'USB-C / button centre above back', 3.7, 0.1, 'wokwi'],
+      ['hdrZ', 'Lower header row above back', 2.5, 0.1, 'render'],
+      ['camD', 'Camera module depth', 15.0, 0.1, 'photo'],
+      ['camL', 'Camera module length', 44.2, 0.1, 'photo'],
+      ['camT', 'Camera module thickness', 12.0, 0.1, 'guess'],
+      ['ringD', 'Focus ring diameter', 11.5, 0.1, 'photo'],
+      ['ringH', 'Focus ring above module', 3.5, 0.1, 'guess'],
+      ['boardW', 'Interaction PCB depth', 40.0, 0.1, 'photo'],
+      ['boardH', 'Interaction PCB length', 38.9, 0.1, 'photo'],
+      ['boardZ', 'PCB back face above core back', 6.5, 0.1, 'guess'],
+      ['pirD', 'PIR dome diameter', 12.5, 0.1, 'photo'],
+      ['pirH', 'PIR height above PCB', 9.0, 0.1, 'guess'],
+    ];
+    // Fixed details too small to matter for a case, from the same sources.
+    const FIX = {
+      bevel: 0.5,          // front and back edge round on the core
+      glassT: 0.7,         // datasheet: cover glass thickness
+      usbW: 9.06, usbH: 3.33, usbR: 1.4,                 // wokwi: USB-C opening
+      btnW: 8.3, btnH: 2.4, btnX: 10.1,                  // wokwi: POWER (+X) and BOOT (-X) on the bottom edge
+      aiW: 7.0, aiH: 3.2, aiX: 12.6, aiZ: 5.3,           // wokwi x, render size and height: AI (function) button, top edge
+      hdrY: -0.25, pitch: 2.54, hole: 1.0, holeDepth: 6.5, // wokwi: 2 x 10 sockets in each side, pitch 2.54
+      camGap: 0.3, boardGap: 0.4,                         // photo: module to core
+      knuckle: 1.2,                                       // photo: camera hinge knuckles stand proud of the module
+      pcbT: 1.6,
+    };
+
+    const P = {};
+    for (const [k, , v] of PARAMS) P[k] = v;
+
+    // ---------- scene ----------
+    const viewport = document.getElementById('viewport');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x111318);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(viewport.clientWidth, viewport.clientHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    viewport.appendChild(renderer.domElement);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;
+
+    const camera = new THREE.PerspectiveCamera(35, viewport.clientWidth / viewport.clientHeight, 1, 3000);
+    camera.up.set(0, 0, 1);
+    camera.position.set(45, -125, 105);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(12, 0, 5);
+    controls.enableDamping = true;
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x334455, 0.6));
+    const key = new THREE.DirectionalLight(0xffffff, 1.6);
+    key.position.set(120, -160, 260);
+    scene.add(key);
+    const rim = new THREE.DirectionalLight(0x9fc4ff, 0.6);
+    rim.position.set(-180, 160, 120);
+    scene.add(rim);
+
+    const grid = new THREE.GridHelper(240, 24, 0x2f6f5c, 0x222731);
+    grid.rotation.x = Math.PI / 2;
+    grid.position.z = -0.05;
+    scene.add(grid);
+
+    // ---------- materials ----------
+    const M = {
+      housingBlack: new THREE.MeshStandardMaterial({ color: 0x1d1f23, roughness: 0.55, metalness: 0.1 }),
+      housingWhite: new THREE.MeshStandardMaterial({ color: 0xeef0f2, roughness: 0.45, metalness: 0.0 }),
+      glass: new THREE.MeshPhysicalMaterial({ color: 0x050607, roughness: 0.05, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.03 }),
+      button: new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.5 }),
+      orange: new THREE.MeshStandardMaterial({ color: 0xff6a1a, roughness: 0.55 }),
+      metal: new THREE.MeshStandardMaterial({ color: 0xb8bcc2, roughness: 0.3, metalness: 0.9 }),
+      gold: new THREE.MeshStandardMaterial({ color: 0xd4b06a, roughness: 0.35, metalness: 0.8 }),
+      dark: new THREE.MeshStandardMaterial({ color: 0x101114, roughness: 0.6 }),
+      camBody: new THREE.MeshStandardMaterial({ color: 0x18191c, roughness: 0.6 }),
+      lens: new THREE.MeshPhysicalMaterial({ color: 0x0b1530, roughness: 0.05, metalness: 0.2, clearcoat: 1 }),
+      pcb: new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.7 }),
+      plastic: new THREE.MeshStandardMaterial({ color: 0x222326, roughness: 0.6 }),
+      pir: new THREE.MeshPhysicalMaterial({ color: 0xf2f4f6, roughness: 0.35, transmission: 0.35, thickness: 1.5 }),
+      clear: new THREE.MeshPhysicalMaterial({ color: 0xe8eef2, roughness: 0.1, transmission: 0.7, thickness: 1 }),
+      ledW: new THREE.MeshStandardMaterial({ color: 0xf5f5f0, roughness: 0.4 }),
+    };
+
+    // ---------- geometry helpers ----------
+    const csg = new Evaluator();
+    csg.attributes = ['position', 'normal'];
+    csg.useGroups = false;
+
+    // CSG and merging need one attribute layout everywhere: non-indexed, position + normal.
+    // Primitives keep their own (smooth) normals; only geometry without normals gets flat ones.
+    function clean(g) {
+      if (g.index) g = g.toNonIndexed();
+      if (g.attributes.uv) g.deleteAttribute('uv');
+      if (g.attributes.uv2) g.deleteAttribute('uv2');
+      if (!g.attributes.normal) g.computeVertexNormals();
+      return g;
+    }
+
+    function rrShape(w, h, r, cx = 0, cy = 0) {
+      r = Math.max(0.01, Math.min(r, w / 2 - 0.001, h / 2 - 0.001));
+      const s = new THREE.Shape(), x = cx - w / 2, y = cy - h / 2;
+      s.moveTo(x + r, y);
+      s.lineTo(x + w - r, y); s.absarc(x + w - r, y + r, r, -Math.PI / 2, 0);
+      s.lineTo(x + w, y + h - r); s.absarc(x + w - r, y + h - r, r, 0, Math.PI / 2);
+      s.lineTo(x + r, y + h); s.absarc(x + r, y + h - r, r, Math.PI / 2, Math.PI);
+      s.lineTo(x, y + r); s.absarc(x + r, y + r, r, Math.PI, 1.5 * Math.PI);
+      return s;
+    }
+
+    function circleShape(r, cx = 0, cy = 0) {
+      const s = new THREE.Shape();
+      s.absarc(cx, cy, r, 0, Math.PI * 2, false);
+      return s;
+    }
+
+    function holePath(r, cx, cy) {   // holes wind the other way, or ExtrudeGeometry inverts their walls
+      const p = new THREE.Path();
+      p.absarc(cx, cy, r, 0, Math.PI * 2, true);
+      return p;
+    }
+
+    function prism(shape, z0, depth, seg = 16) {
+      const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false, curveSegments: seg });
+      g.translate(0, 0, z0);
+      return clean(g);
+    }
+
+    // Rounded slab whose outer size is exactly w x h x t, with edge round `b` on both faces.
+    function roundedSlab(w, h, r, z0, t, b) {
+      const s = rrShape(w - 2 * b, h - 2 * b, Math.max(0.05, r - b));
+      const g = new THREE.ExtrudeGeometry(s, {
+        depth: t - 2 * b, bevelEnabled: true, bevelThickness: b, bevelSize: b, bevelSegments: 3, curveSegments: 16,
+      });
+      g.translate(0, 0, z0 + b);
+      return clean(g);
+    }
+
+    // A pocket or hole cut into one face of a box. (a, b) are coordinates in that face:
+    //   faces -y/+y: a = X, b = Z      faces -x/+x: a = Y, b = Z      faces -z/+z: a = X, b = Y
+    // w and h are the sizes along a and b. `plane` is the face's coordinate, `depth` how far it goes in.
+    function faceCut(face, plane, a, b, w, h, r, depth, seg = 12) {
+      let shape;
+      const S = (sw, sh, cx, cy) => (r >= Math.min(sw, sh) / 2 - 1e-6 && Math.abs(sw - sh) < 1e-6)
+        ? circleShape(sw / 2, cx, cy) : rrShape(sw, sh, r, cx, cy);
+      if (face === '-y') shape = S(w, h, a, -b);
+      if (face === '+y') shape = S(w, h, a, b);
+      if (face === '-x') shape = S(h, w, -b, a);
+      if (face === '+x') shape = S(h, w, b, a);
+      if (face === '+z') shape = S(w, h, a, -b);
+      if (face === '-z') shape = S(w, h, a, b);
+      const g = new THREE.ExtrudeGeometry(shape, { depth: depth + 1, bevelEnabled: false, curveSegments: seg });
+      g.translate(0, 0, -1);
+      if (face === '-y') { g.rotateX(-Math.PI / 2); g.translate(0, plane, 0); }
+      if (face === '+y') { g.rotateX(Math.PI / 2); g.translate(0, plane, 0); }
+      if (face === '-x') { g.rotateY(Math.PI / 2); g.translate(plane, 0, 0); }
+      if (face === '+x') { g.rotateY(-Math.PI / 2); g.translate(plane, 0, 0); }
+      if (face === '+z') { g.rotateX(Math.PI); g.translate(0, 0, plane); }
+      if (face === '-z') { g.translate(0, 0, plane); }
+      return clean(g);
+    }
+
+    function box(w, h, d, x, y, z) {   // centred box
+      const g = new THREE.BoxGeometry(w, h, d);
+      g.translate(x, y, z);
+      return clean(g);
+    }
+
+    function cylZ(r, h, x, y, z0, seg = 32) {
+      const g = new THREE.CylinderGeometry(r, r, h, seg);
+      g.rotateX(Math.PI / 2);
+      g.translate(x, y, z0 + h / 2);
+      return clean(g);
+    }
+
+    function dome(r, h, x, y, z0, seg = 32) {   // spherical cap of base radius r and height h
+      const R = (r * r + h * h) / (2 * h);
+      const theta = Math.asin(Math.min(1, r / R));
+      const g = new THREE.SphereGeometry(R, seg, 12, 0, Math.PI * 2, 0, theta);
+      g.rotateX(Math.PI / 2);
+      g.translate(x, y, z0 + h - R);
+      const cap = new THREE.CircleGeometry(r, seg);   // close the base so the cap is a solid
+      cap.rotateX(Math.PI);
+      cap.translate(x, y, z0);
+      return clean(BufferGeometryUtils.mergeGeometries([clean(g), clean(cap)]));
+    }
+
+    function subtract(base, cutters) {
+      if (!cutters.length) return base;
+      const all = BufferGeometryUtils.mergeGeometries(cutters);
+      const out = csg.evaluate(new Brush(base), new Brush(all), SUBTRACTION);
+      return clean(out.geometry);
+    }
+
+    function mesh(g, mat, name, solid = true) {
+      const m = new THREE.Mesh(g, mat);
+      m.name = name;
+      m.userData.solid = solid;   // solids go into the STL; artwork planes do not
+      return m;
+    }
+
+    // A flat textured plane laid on a face. Not a solid: never exported to STL.
+    function decal(tex, w, h, x, y, z, rotZ = 0, back = false, lit = false) {
+      const g = new THREE.PlaneGeometry(w, h);
+      const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -2 });
+      if (lit) { mat.color.set(0x000000); mat.emissive.set(0xffffff); mat.emissiveMap = tex; mat.roughness = 0.15; }
+      const m = new THREE.Mesh(g, mat);
+      if (back) m.rotation.y = Math.PI;
+      m.rotation.z = rotZ;
+      m.position.set(x, y, z);
+      m.userData.solid = false;
+      return m;
+    }
+
+    // ---------- artwork (canvas textures) ----------
+    const textures = [];
+    function canvasTex(wmm, hmm, pxPerMm, draw) {
+      const c = document.createElement('canvas');
+      c.width = Math.round(wmm * pxPerMm); c.height = Math.round(hmm * pxPerMm);
+      const g = c.getContext('2d');
+      g.scale(pxPerMm, pxPerMm);   // draw in millimetres
+      draw(g, wmm, hmm);
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = 8;
+      textures.push(t);
+      return t;
+    }
+
+    // The PandAI face in its calm mood (device/skills/mosaico_twin/scripts/lib/face.lua).
+    function drawScreen(g, w, h) {
+      g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
+      const cx = w / 2, cy = h / 2, R = w * 0.3;
+      g.fillStyle = 'rgb(79,168,139)';
+      g.beginPath();
+      for (let i = 0; i <= 96; i++) {
+        const a = (i / 96) * Math.PI * 2, rr = R * 0.95 * (1 + 0.02 * Math.cos(3 * a));
+        const px = cx + rr * Math.cos(a), py = cy + rr * Math.sin(a);
+        i ? g.lineTo(px, py) : g.moveTo(px, py);
+      }
+      g.fill();
+      for (const s of [-1, 1]) {
+        const ex = cx + s * 0.42 * R, ey = cy - 0.07 * R;
+        g.fillStyle = '#fff'; g.beginPath(); g.arc(ex, ey, 0.26 * R, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#111'; g.beginPath(); g.arc(ex + 0.05 * R, ey + 0.08 * R, 0.12 * R, 0, Math.PI * 2); g.fill();
+      }
+      g.fillStyle = 'rgba(255,255,255,0.75)';
+      g.font = '600 2.4px system-ui, sans-serif'; g.textAlign = 'center';
+      g.fillText('Mosaico', cx, h * 0.88);
+    }
+
+    // Back plate as photographed (docs/images/02): logo, QR code, 7 pads, 4 screws.
+    function drawBack(g, w, h, p) {
+      g.fillStyle = '#16171a'; g.fillRect(0, 0, w, h);
+      const ox = w / 2, oy = h / 2;   // canvas origin at the core centre; canvas +x is the viewer's right from behind (-X)
+      g.fillStyle = '#e8463a'; g.beginPath(); g.arc(ox - 9, oy - 13.5, 1.5, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#f2f2f2'; g.font = '700 2.6px system-ui, sans-serif'; g.textAlign = 'left';
+      g.fillText('ESP-MOSAICO', ox - 7, oy - 12.6);
+      g.font = '1.3px system-ui, sans-serif'; g.fillText('Powered by Espressif', ox - 6.4, oy - 10.8);
+      let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      const q = 0.55, n = 13, qx = ox - (n * q) / 2, qy = oy - (n * q) / 2 - 0.5;
+      g.fillStyle = '#f2f2f2'; g.fillRect(qx - 0.6, qy - 0.6, n * q + 1.2, n * q + 1.2);
+      g.fillStyle = '#16171a';
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+        const finder = (i < 3 && j < 3) || (i > n - 4 && j < 3) || (i < 3 && j > n - 4);
+        if (finder ? !(i % (n - 1) === 1 && j % (n - 1) === 1) && !((i === 1 || i === n - 2) && (j === 1 || j === n - 2)) : rnd() > 0.5)
+          g.fillRect(qx + i * q, qy + j * q, q, q);
+      }
+      const labels = ['GND', 'BOOT', 'RST', 'RX', 'TX', '5V', 'GND'];
+      g.font = '1.1px system-ui, sans-serif'; g.textAlign = 'center';
+      labels.forEach((t, i) => {
+        const px = ox - 1.5 + (i - 3) * 2.8, py = oy + 14.5;   // pad row 1.5 mm towards +X, 14.5 mm below centre
+        g.fillStyle = '#d4b06a'; g.fillRect(px - 1.1, py - 1.3, 2.2, 2.6);
+        g.fillStyle = '#cfd3d8'; g.fillText(t, px, py + 2.6);
+      });
+      g.fillStyle = '#2a2c31';
+      for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+        g.beginPath(); g.arc(ox + sx * (p.coreW / 2 - 3.1), oy + sy * (p.coreH / 2 - 6.5), 1.4, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Module-Interaction v1.1 top (docs/images/01). Canvas x runs along the board's length (device -Y to +Y),
+    // canvas y from the header edge (next to the core) outwards (device +X).
+    function drawBoard(g, w, h) {
+      g.fillStyle = '#121316'; g.fillRect(0, 0, w, h);
+      const gold = '#c9a45c', y = v => v + w / 2;   // device Y to canvas x
+      g.font = '1.2px system-ui, sans-serif'; g.textAlign = 'center'; g.fillStyle = '#d9dde2';
+      [-16.2, -5.6, 5.4, 16.7].forEach((v, i) => g.fillText('LED ' + i, y(v), 1.8));
+      g.fillStyle = gold;
+      for (const v of [-16.5, 16.9]) for (const u of [9.6, 31.6]) g.fillRect(y(v) - 1.75, u - 1.75, 3.5, 3.5);
+      for (const [v0, v1] of [[-17.6, -3.0], [3.9, 18.4]]) {
+        const cw = (v1 - v0) / 3, u0 = 13.5;
+        g.strokeStyle = gold; g.lineWidth = 0.25; g.strokeRect(y(v0), u0, v1 - v0, cw * 3);
+        for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) if ((i + j) % 2 === 0) {
+          g.fillStyle = (i === 1 && j === 1) ? '#1e2024' : gold;
+          g.fillRect(y(v0) + i * cw + 0.15, u0 + j * cw + 0.15, cw - 0.3, cw - 0.3);
+        }
+      }
+      g.fillStyle = '#f2f2f2'; g.textAlign = 'left';
+      g.font = '700 2.3px system-ui, sans-serif'; g.fillText('ESP-Mosaico', y(-13.5), 8.8);
+      g.font = '600 1.5px system-ui, sans-serif'; g.fillText('Module-Interaction', y(-13.3), 11.1);
+      g.textAlign = 'right'; g.font = '1.15px system-ui, sans-serif';
+      g.fillText('LED', y(16.0), 8.2); g.fillText('TOUCH & KEY', y(16.0), 10.2);
+      g.fillText('TOUCH & KEY', y(16.0), 31.0); g.fillText('SENSOR', y(16.0), 33.0);
+      g.textAlign = 'left'; g.fillText('V1.1', y(-15.5), 34.5);
+      g.strokeStyle = '#2a2d33'; g.lineWidth = 0.18;
+      for (let k = -2; k <= 2; k++) { g.beginPath(); g.moveTo(y(k * 0.5), 6); g.lineTo(y(k * 0.5), 34); g.stroke(); }
+    }
+
+    // Camera module sticker (docs/images/01). Canvas x = device X (module depth), canvas y = device -Y.
+    function drawCamera(g, w, h) {
+      g.fillStyle = '#1a1b1e'; g.fillRect(0, 0, w, h);
+      g.fillStyle = '#e8eaee'; g.font = '600 1.6px system-ui, sans-serif'; g.textAlign = 'left';
+      ['-Please plug', 'it into the', 'LEFT side of', 'ESP-Mosaico.'].forEach((t, i) => g.fillText(t, 1.2, 3.4 + i * 2.1));
+      ['-Rotate', 'clockwise to', 'focus far.'].forEach((t, i) => g.fillText(t, 1.2, h - 8.6 + i * 2.1));
+      g.fillStyle = '#ff6a1a'; g.fillRect(w - 3.6, 1.0, 2.6, 2.6);
+      g.fillStyle = '#fff'; g.font = '700 2.0px system-ui, sans-serif'; g.fillText('L', w - 3.0, 3.1);
+    }
+
+    // ---------- parts ----------
+    function buildCore(p, housing) {
+      const W = p.coreW, H = p.coreH, T = p.coreT, b = FIX.bevel;
+      const grp = new THREE.Group(); grp.name = 'core';
+      const cuts = [];
+      cuts.push(faceCut('+z', T, 0, 0, p.glassW + 0.1, p.glassW + 0.1, p.glassR, FIX.glassT + 0.05));
+      // Bottom edge: POWER (+X), USB-C, BOOT (-X), then three small ports for the mic and charge LED.
+      cuts.push(faceCut('-y', -H / 2, 0, p.portZ, FIX.usbW, FIX.usbH, FIX.usbR, 7));
+      for (const s of [-1, 1]) cuts.push(faceCut('-y', -H / 2, s * FIX.btnX, p.portZ, FIX.btnW, FIX.btnH, 1.0, 1.2));
+      for (const x of [-5.6, 0, 5.6]) cuts.push(faceCut('-y', -H / 2, x, T * 0.66, 1.8, 0.7, 0.3, 1.5));
+      // Top edge: AI (function) button and the speaker slots.
+      cuts.push(faceCut('+y', H / 2, FIX.aiX, FIX.aiZ, FIX.aiW, FIX.aiH, 1.0, 1.2));
+      for (let i = 0; i < 6; i++) cuts.push(faceCut('+y', H / 2, -16 + i * 2.3, T * 0.5, 0.8, 3.0, 0.4, 1.5));
+      // Side sockets: 2 x 10 on each side.
+      for (const [face, plane] of [['-x', -W / 2], ['+x', W / 2]])
+        for (let i = 0; i < 10; i++) for (const z of [p.hdrZ, p.hdrZ + FIX.pitch])
+          cuts.push(faceCut(face, plane, FIX.hdrY + (i - 4.5) * FIX.pitch, z, FIX.hole, FIX.hole, 0.1, FIX.holeDepth, 2));
+      const body = subtract(roundedSlab(W, H, p.coreR, 0, T, b), cuts);
+      grp.add(mesh(body, housing, 'core housing'));
+
+      const gl = prism(rrShape(p.glassW, p.glassW, p.glassR), T - FIX.glassT, FIX.glassT, 24);
+      grp.add(mesh(gl, M.glass, 'cover glass'));
+      grp.add(decal(canvasTex(p.activeW, p.activeW, 14, drawScreen), p.activeW, p.activeW, 0, 0, T + 0.02, 0, false, true));
+
+      for (const s of [-1, 1]) grp.add(mesh(prism(rrShape(FIX.btnW - 0.5, FIX.btnH - 0.5, 0.8), 0, 1.0), M.button,
+        s > 0 ? 'POWER button' : 'BOOT button'));
+      grp.children.slice(-2).forEach((m, i) => {   // lay the button prisms into the bottom-edge pockets
+        m.geometry.rotateX(-Math.PI / 2);
+        m.geometry.translate((i ? 1 : -1) * FIX.btnX, -H / 2 + 0.25, p.portZ);
+      });
+      const ai = prism(rrShape(FIX.aiW - 0.5, FIX.aiH - 0.5, 0.8), 0, 1.0);
+      ai.rotateX(Math.PI / 2); ai.translate(FIX.aiX, H / 2 - 0.25, FIX.aiZ);
+      grp.add(mesh(ai, M.orange, 'AI button'));
+      const usb = prism(rrShape(8.34, 2.56, 1.2), 0, 6.5);   // USB-C receptacle shell, 8.34 x 2.56
+      usb.rotateX(-Math.PI / 2); usb.translate(0, -H / 2 + 0.6, p.portZ);
+      const usbIn = faceCut('-y', -H / 2 + 0.6, 0, p.portZ, 7.6, 1.9, 0.9, 5.5);
+      grp.add(mesh(subtract(usb, [usbIn]), M.metal, 'USB-C'));
+      grp.add(mesh(box(6.6, 4.2, 0.7, 0, -H / 2 + 4.3, p.portZ), M.dark, 'USB-C tongue'));
+
+      grp.add(decal(canvasTex(W - 3, H - 3, 12, (g, w, h) => drawBack(g, w, h, p)), W - 3, H - 3, 0, 0, -0.02, 0, true));
+      return grp;
+    }
+
+    function buildCamera(p) {
+      const grp = new THREE.Group(); grp.name = 'camera module';
+      const x1 = -p.coreW / 2 - FIX.camGap, x0 = x1 - p.camD, xc = (x0 + x1) / 2, T = p.camT;
+      const body = roundedSlab(p.camD, p.camL, 1.5, 0, T, 0.4);
+      body.translate(xc, 0, 0);
+      grp.add(mesh(body, M.camBody, 'camera body'));
+      // Focus ring: 24 teeth, turns to focus. Lens barrel and glass sit inside.
+      const ring = new THREE.Shape(), n = 24, rO = p.ringD / 2, rI = rO - 0.45;
+      for (let i = 0; i <= n * 2; i++) {
+        const a = (i / (n * 2)) * Math.PI * 2, r = i % 2 ? rI : rO;
+        i ? ring.lineTo(r * Math.cos(a), r * Math.sin(a)) : ring.moveTo(r * Math.cos(a), r * Math.sin(a));
+      }
+      ring.holes.push(holePath(3.4, 0, 0));
+      const ringG = prism(ring, T - 0.2, p.ringH + 0.2);
+      ringG.translate(xc, 0, 0);
+      grp.add(mesh(ringG, M.orange, 'focus ring'));
+      grp.add(mesh(cylZ(3.45, p.ringH + 0.4, xc, 0, T - 0.2), M.dark, 'lens barrel'));
+      grp.add(mesh(cylZ(1.6, 0.2, xc, 0, T + p.ringH + 0.2), M.lens, 'lens'));
+      // Hinge knuckles on the outer edge (the module folds for rear-facing use).
+      for (const [y0, y1] of [[-21.4, -13.8], [6.4, 14.8]]) {
+        const k = new THREE.CylinderGeometry(1.6, 1.6, y1 - y0, 20);
+        k.translate(x0 + 1.6 - FIX.knuckle, (y0 + y1) / 2, T / 2);
+        grp.add(mesh(clean(k), M.button, 'hinge knuckle'));
+      }
+      // Pins that go into the core's left socket (hidden until exploded).
+      for (let i = 0; i < 10; i++) for (const z of [p.hdrZ, p.hdrZ + FIX.pitch])
+        grp.add(mesh(box(6.2, 0.64, 0.64, x1 + 2.6, FIX.hdrY + (i - 4.5) * FIX.pitch, z), M.gold, 'camera pin'));
+      grp.add(decal(canvasTex(p.camD, p.camL, 14, drawCamera), p.camD - 0.8, p.camL - 0.8, xc, 0, T + 0.02));
+      // Back: the two metal contacts and the pinhole (docs/images/02).
+      const back = canvasTex(p.camD, p.camL, 14, (g, w, h) => {
+        g.fillStyle = '#1a1b1e'; g.fillRect(0, 0, w, h);
+        for (const v of [-12.9, 12.9]) {
+          const cx = w / 2, cy = h / 2 - v;
+          g.fillStyle = '#0c0c0d'; g.fillRect(cx - 2.5, cy - 2.5, 5, 5);
+          g.fillStyle = '#c9ccd1'; g.beginPath(); g.arc(cx, cy, 1.7, 0, Math.PI * 2); g.fill();
+        }
+        g.fillStyle = '#ff6a1a'; g.font = '700 1.5px system-ui, sans-serif'; g.textAlign = 'center';
+        g.fillText('BACK SIDE', w / 2, h / 2 + 1.0);
+      });
+      grp.add(decal(back, p.camD - 0.8, p.camL - 0.8, xc, 0, -0.02, 0, true));
+      return grp;
+    }
+
+    function buildBoard(p) {
+      const grp = new THREE.Group(); grp.name = 'interaction board';
+      const x0 = p.coreW / 2 + FIX.boardGap, zb = p.boardZ, zt = zb + FIX.pcbT;
+      const X = u => x0 + u;   // board-local u (mm from the header edge) to device X
+      const s = rrShape(p.boardW, p.boardH, 2.0, x0 + p.boardW / 2, 0);
+      for (const v of [-16.5, 16.9]) for (const u of [9.6, 31.6]) s.holes.push(holePath(1.1, X(u), v));
+      grp.add(mesh(prism(s, zb, FIX.pcbT, 20), M.pcb, 'PCB'));
+      grp.add(decal(canvasTex(p.boardH, p.boardW, 14, drawBoard), p.boardH, p.boardW, x0 + p.boardW / 2, 0, zt + 0.02, Math.PI / 2));
+      // Right-angle 2 x 10 header on the back of the PCB, pins into the core's right socket.
+      grp.add(mesh(box(2.5, 25.4, 5.0, x0 + 1.25, FIX.hdrY, zb - 2.5), M.plastic, 'header'));
+      for (let i = 0; i < 10; i++) for (const z of [p.hdrZ, p.hdrZ + FIX.pitch])
+        grp.add(mesh(box(7.4, 0.64, 0.64, p.coreW / 2 - 2.6, FIX.hdrY + (i - 4.5) * FIX.pitch, z), M.gold, 'board pin'));
+      // Parts on top, positions from docs/images/01.
+      [-16.2, -5.6, 5.4, 16.7].forEach((v, i) => grp.add(mesh(box(2.0, 2.0, 0.7, X(4.1), v, zt + 0.35), M.ledW, 'LED ' + i)));
+      grp.add(mesh(box(2.2, 2.2, 0.8, X(16.6), -10.0, zt + 0.4), M.ledW, 'LED 5'));
+      grp.add(mesh(box(2.2, 2.2, 0.8, X(16.2), 11.1, zt + 0.4), M.ledW, 'LED 4'));
+      for (const [u, v] of [[25.5, -13.3], [23.2, -6.5], [25.3, 8.7], [23.2, 14.8]]) {
+        grp.add(mesh(box(3.0, 3.0, 1.0, X(u), v, zt + 0.5), M.plastic, 'key'));
+        grp.add(mesh(cylZ(0.8, 0.3, X(u), v, zt + 1.0, 16), M.metal, 'key cap'));
+      }
+      for (const v of [-10.3, 11.1]) grp.add(mesh(cylZ(2.1, 0.3, X(21.0), v, zt, 24), M.metal, 'touch electrode'));
+      const pirBase = 2.0;
+      grp.add(mesh(cylZ(p.pirD / 2 - 0.3, pirBase, X(35.9), 0.9, zt), M.pir, 'PIR base'));
+      grp.add(mesh(dome(p.pirD / 2, p.pirH - pirBase, X(35.9), 0.9, zt + pirBase), M.pir, 'PIR dome'));
+      grp.add(mesh(cylZ(2.1, 2.4, X(35.4), 16.9, zt, 24), M.clear, 'LDR'));
+      grp.add(mesh(dome(2.1, 2.1, X(35.4), 16.9, zt + 2.4, 24), M.clear, 'LDR dome'));
+      grp.add(mesh(box(3.0, 2.6, 2.2, X(p.boardW - 0.4), -17.6, zt + 1.1), M.clear, 'IR emitter'));
+      return grp;
+    }
+
+    // ---------- build / UI ----------
+    let model = null;
+    const parts = {};
+    const ui = id => document.getElementById(id);
+
+    function disposeModel() {
+      if (!model) return;
+      model.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material && o.material.map) o.material.dispose(); });
+      textures.splice(0).forEach(t => t.dispose());
+      scene.remove(model);
+    }
+
+    function buildModel() {
+      disposeModel();
+      const housing = ui('finish').value === 'white' ? M.housingWhite : M.housingBlack;
+      model = new THREE.Group();
+      parts.core = buildCore(P, housing);
+      parts.cam = buildCamera(P);
+      parts.board = buildBoard(P);
+      model.add(parts.core, parts.cam, parts.board);
+      scene.add(model);
+      applyView();
+    }
+
+    function visibleSolids() {
+      const out = [];
+      model.updateMatrixWorld(true);
+      model.traverse(o => { if (o.isMesh && o.userData.solid && o.visible && isShown(o)) out.push(o); });
+      return out;
+    }
+    function isShown(o) { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; }
+
+    function applyView() {
+      const e = Number(ui('explode').value);
+      ui('explodeVal').textContent = `${e} mm`;
+      parts.core.visible = ui('showCore').checked;
+      parts.cam.visible = ui('showCam').checked;
+      parts.board.visible = ui('showBoard').checked;
+      parts.cam.position.x = -e;
+      parts.board.position.x = e;
+      updateStats();
+    }
+
+    function updateStats() {
+      const solids = visibleSolids();
+      const bb = new THREE.Box3();
+      solids.forEach(m => bb.expandByObject(m));
+      const sz = bb.isEmpty() ? new THREE.Vector3() : bb.getSize(new THREE.Vector3());
+      const tri = solids.reduce((n, m) => n + m.geometry.attributes.position.count / 3, 0);
+      ui('stats').innerHTML =
+        `<strong>Visible envelope</strong>: ${sz.x.toFixed(1)} × ${sz.y.toFixed(1)} × ${sz.z.toFixed(1)} mm<br>` +
+        `Core ${P.coreW} × ${P.coreH} × ${P.coreT} · camera module ${P.camD} × ${P.camL} × ${P.camT}<br>` +
+        `Interaction PCB ${P.boardW} × ${P.boardH}, PIR top ${(P.boardZ + FIX.pcbT + P.pirH).toFixed(1)} above the core back ` +
+        `(${(P.boardZ + FIX.pcbT + P.pirH - P.coreT).toFixed(1)} proud of the glass)<br>` +
+        `${solids.length} solids, ${Math.round(tri).toLocaleString()} triangles`;
+    }
+
+    function buildParamTable() {
+      const t = ui('params');
+      for (const [k, label, v, step, src] of PARAMS) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td class="name">${label}</td><td><input type="number" id="p_${k}" value="${v}" step="${step}" min="0.1"></td>` +
+          `<td><span class="src ${src}">${src}</span></td>`;
+        t.appendChild(tr);
+        tr.querySelector('input').addEventListener('change', e => {
+          const n = parseFloat(e.target.value);
+          if (Number.isFinite(n) && n > 0) { P[k] = n; buildModel(); } else e.target.value = P[k];
+        });
+      }
+    }
+
+    function download(blob, name) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+
+    ui('stlBtn').addEventListener('click', () => {
+      // Always the assembled device: a reference body is useless with the modules slid out.
+      const was = [parts.cam.position.x, parts.board.position.x];
+      parts.cam.position.x = 0; parts.board.position.x = 0;
+      const g = new THREE.Group();
+      for (const m of visibleSolids()) {
+        const c = new THREE.Mesh(m.geometry.clone().applyMatrix4(m.matrixWorld));
+        g.add(c);
+      }
+      [parts.cam.position.x, parts.board.position.x] = was;
+      model.updateMatrixWorld(true);
+      const data = new STLExporter().parse(g, { binary: true });
+      download(new Blob([data], { type: 'model/stl' }), 'esp-mosaico-reference.stl');
+    });
+    ui('glbBtn').addEventListener('click', () => {
+      new GLTFExporter().parse(model, r => download(new Blob([r], { type: 'model/gltf-binary' }), 'esp-mosaico.glb'),
+        err => console.error(err), { binary: true, onlyVisible: true });
+    });
+    for (const id of ['showCore', 'showCam', 'showBoard', 'explode']) ui(id).addEventListener('input', applyView);
+    ui('finish').addEventListener('change', buildModel);
+
+    function resize() {
+      camera.aspect = viewport.clientWidth / viewport.clientHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(viewport.clientWidth, viewport.clientHeight);
+    }
+    window.addEventListener('resize', resize);
+
+    buildParamTable();
+    buildModel();
+
+    // Test hook for tools/check.mjs.
+    window.__mosaico = {
+      ready: true, P, FIX,
+      solids: () => visibleSolids(),
+      setParam: (k, v) => { P[k] = v; buildModel(); },
+      render: () => renderer.render(scene, camera),
+      view: (pos, target) => { camera.position.set(...pos); controls.target.set(...target); controls.update(); },
+    };
+
+    (function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    })();
+  </script>
+</body>
+</html>

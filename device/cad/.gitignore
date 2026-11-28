@@ -1,0 +1,5 @@
+node_modules/
+*.stl
+*.glb
+shot*.png
+mosaico-check.png

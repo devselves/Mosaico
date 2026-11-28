@@ -12,5 +12,6 @@ Status: the web app in `web/` is the Agora Next.js quickstart with a mock twin r
 - [docs/demo-foods.md](docs/demo-foods.md): real food items for the diet demo, with what the label says and what the tools read
 - [docs/sketches.md](docs/sketches.md): the notebook sketches and reference screenshots the plan came from
 - [docs/device.md](docs/device.md): what the ESP-Mosaico and its ESP-Claw firmware expose
+- [device/cad/](device/cad/): a parametric 3D model of the ESP-Mosaico with its camera and interaction modules, the reference body for the case
 
 Secrets go in `.env.local`, which git ignores. The repository is public.

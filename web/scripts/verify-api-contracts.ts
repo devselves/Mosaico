@@ -1254,7 +1254,101 @@ async function verifyDeviceVoiceBridge() {
   }
 }
 
+async function verifyBarcodeLookup() {
+  const { createBarcodeHandler, toFoodItem } = await import('../lib/food/barcode');
+  const product = {
+    product_name: 'Chocolate malt drink',
+    brands: 'Example, Example Group',
+    serving_size: '28 g',
+    nutriments: { 'energy-kcal_100g': 430, 'energy-kcal_serving': 120.4 },
+  };
+  const calls: string[] = [];
+  // A function, so TypeScript doesn't narrow the count after each assert.
+  const made = () => calls.length;
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    calls.push(url);
+    const ua = new Headers(init?.headers).get('user-agent') ?? '';
+    assert(/^Mosaico\//.test(ua) && !ua.includes('@'), 'OFF calls should name the app, with no email');
+    if (url.includes('/95560000000000')) return new Response('{}', { status: 500 });
+    if (url.includes('/95560000000017')) return new Response('{}', { status: 429, headers: { 'retry-after': '30' } });
+    if (url.includes('/95560000000024')) return Response.json({ status: 0 });
+    if (url.includes('/9556001234567?')) {
+      return Response.json({ status: 1, product });
+    }
+    return Response.json({ status: 0, status_verbose: 'product not found' }, { status: 404 });
+  }) as typeof fetch;
+  let t = 0;
+  const GET = createBarcodeHandler({ fetchImpl, now: () => t, maxPerMinute: 3 });
+  const call = (code: string) =>
+    GET(new NextRequest(`http://localhost:3000/api/food/barcode/${code}`), {
+      params: Promise.resolve({ code }),
+    });
+
+  const first = await call('9556001234567');
+  const item = await getJson(first);
+  assert(first.status === 200, 'a known barcode should return 200');
+  assert(first.headers.get('x-cache') === 'miss', 'the first lookup should be a cache miss');
+  assert(item.name === 'Chocolate malt drink' && item.brand === 'Example', 'name and first brand should map');
+  assert(item.kcalPerServing === 120.4 && item.kcalPer100g === 430, 'kcal should map from OFF nutriments');
+  assert(item.servingSize === '28 g' && item.source === 'openfoodfacts', 'serving size and source should map');
+  assert(calls[0].includes('fields=product_name,brands,nutriments,serving_size,labels_tags'), 'only contract fields');
+
+  const second = await call('9556001234567');
+  assert(second.headers.get('x-cache') === 'hit' && made() === 1, 'a second lookup should come from the cache');
+
+  const unknown = await call('12345670');
+  const unknownBody = await getJson(unknown);
+  assert(unknown.status === 404, 'an unknown barcode should return 404');
+  assert(String(unknownBody.error).includes('12345670'), 'the 404 should name the barcode');
+  const unknownAgain = await call('12345670');
+  assert(unknownAgain.status === 404 && made() === 2, 'a miss should be cached too');
+
+  const bad = await call('abc123');
+  assert(bad.status === 400 && made() === 2, 'a non-numeric code should be rejected before any call');
+
+  const broken = await call('95560000000000');
+  assert(broken.status === 502, 'an upstream failure should return 502');
+  t += 61_000;
+  const upstreamBusy = await call('95560000000017');
+  assert(
+    upstreamBusy.status === 503 && upstreamBusy.headers.get('retry-after') === '30',
+    'an upstream 429 should become 503 with its Retry-After',
+  );
+  const statusZero = await call('95560000000024');
+  assert(statusZero.status === 404, 'OFF answering 200 with status 0 should be a 404');
+  t += 61_000;
+
+  await call('40000001');
+  await call('40000002');
+  await call('40000003');
+  const limited = await call('40000000');
+  assert(limited.status === 503 && made() === 8, 'past the per-minute limit it should not call OFF');
+  assert(Number(limited.headers.get('retry-after')) > 0, 'a 503 should say when to retry');
+  t += 61_000;
+  const later = await call('40000000');
+  assert(later.status === 404 && made() === 9, 'the limit should reset after a minute');
+
+  const blank = toFoodItem('12345670', { nutriments: { 'energy-kcal_100g': ' ', energy_100g: '' } });
+  assert(blank.kcalPer100g === undefined, 'a blank energy field should be unknown, not 0 kcal');
+  const kj = toFoodItem('12345670', { nutriments: { energy_100g: 1800 } });
+  assert(kj.kcalPer100g === 430.2 && kj.name === 'Product 12345670', 'kJ should convert to kcal; a nameless product gets a label');
+
+  const originalMock = process.env.MOSAICO_MOCK;
+  process.env.MOSAICO_MOCK = '1';
+  try {
+    const mocked = await call('0000000000000');
+    assert(mocked.status === 200 && mocked.headers.get('x-cache') === 'mock', 'mock mode should serve the mock product');
+    const other = await call('3017620422003');
+    assert(other.status === 404 && other.headers.get('x-cache') === 'mock', 'mock mode should 404 any other barcode');
+    assert(made() === 9, 'mock mode should never call OFF');
+  } finally {
+    if (originalMock === undefined) delete process.env.MOSAICO_MOCK;
+    else process.env.MOSAICO_MOCK = originalMock;
+  }
+}
+
 async function main() {
+  await verifyBarcodeLookup();
   await verifyDeviceVoiceBridge();
   await verifyTeamRoutes();
   await verifyDeviceProxy();

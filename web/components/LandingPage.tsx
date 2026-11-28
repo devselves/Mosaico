@@ -16,6 +16,7 @@ import { LoadingSkeleton } from './LoadingSkeleton';
 import { QuickstartPreCallCard } from './QuickstartPreCallCard';
 import { CommandCentrePanel } from './CommandCentrePanel';
 import { TwinPanel } from './TwinPanel';
+import { TeamPanel } from './TeamPanel';
 
 // Dynamically import the ConversationComponent with ssr disabled
 const ConversationComponent = dynamic(() => import('./ConversationComponent'), {
@@ -307,6 +308,7 @@ export default function LandingPage({ memberName }: { memberName: string }) {
             title="Orbit"
             note="The places you keep going to, and what you bought there, will show here."
           />
+          <TeamPanel />
 
           {/* Attribution sits in the panel column so it never covers a panel. */}
           <footer className="mt-auto pt-2">

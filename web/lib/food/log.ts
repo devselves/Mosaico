@@ -1,8 +1,5 @@
 import { randomBytes } from 'crypto';
-import { mkdirSync } from 'fs';
-import { homedir } from 'os';
-import { join } from 'path';
-import { DatabaseSync } from 'node:sqlite';
+import { closeDataDb, dataDb, mockMode, onDataClose } from '@/lib/data/db';
 import type { FoodItem, FoodSource } from '@/lib/twin/types';
 
 // The food log (docs/contracts.md section 6): one entry per scanned or added
@@ -24,40 +21,10 @@ export type FoodLogEntry = {
 const SOURCES: readonly FoodSource[] = ['openfoodfacts', 'label', 'manual'];
 const MAX_LIST = 500;
 
-/** Where the real log lives: MOSAICO_DATA_DIR, else ~/.mosaico (never inside the repo). */
-export function dataDir(): string {
-  return process.env.MOSAICO_DATA_DIR?.trim() || join(homedir(), '.mosaico');
-}
-
-type Db = InstanceType<typeof DatabaseSync>;
-const g = globalThis as typeof globalThis & { __mosaicoFoodDb?: Map<string, Db>; __mosaicoMockSeeded?: Set<string> };
-const dbs = (g.__mosaicoFoodDb ??= new Map());
-const seeded = (g.__mosaicoMockSeeded ??= new Set());
-
-function open(path: string): Db {
-  let db = dbs.get(path);
-  if (!db) {
-    if (path !== ':memory:') mkdirSync(dataDir(), { recursive: true });
-    db = new DatabaseSync(path);
-    db.exec(`CREATE TABLE IF NOT EXISTS food_log (
-      id TEXT PRIMARY KEY,
-      member TEXT NOT NULL,
-      at TEXT NOT NULL,
-      food TEXT NOT NULL,
-      servings REAL NOT NULL,
-      kcal REAL NOT NULL,
-      place TEXT,
-      source TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS food_log_member_at ON food_log (member, at);`);
-    dbs.set(path, db);
-  }
-  return db;
-}
-
-/** Mock mode keeps its own in-memory log, so mock entries never reach the real file. */
-const mockMode = () => process.env.MOSAICO_MOCK === '1';
-const db = () => (mockMode() ? open(':memory:') : open(join(dataDir(), 'food.db')));
+const db = dataDb;
+const g = globalThis as typeof globalThis & { __mosaicoMockSeeded?: Set<string> };
+const seeded = (g.__mosaicoMockSeeded ??= new Set<string>());
+onDataClose(() => seeded.clear());
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
@@ -181,11 +148,5 @@ function seedMockWeek(memberId: string, now = new Date()) {
   }
 }
 
-/** Closes open log files, as a process restart would (used by the checks). */
-export function closeFoodLog() {
-  for (const [path, d] of dbs) {
-    d.close();
-    dbs.delete(path);
-  }
-  seeded.clear();
-}
+/** Closes the data files, as a process restart would (used by the checks). */
+export const closeFoodLog = closeDataDb;

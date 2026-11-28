@@ -1378,7 +1378,7 @@ async function verifyFoodLog() {
     assert(mine.entries.some((e) => e.id === entry.id), 'an entry should still be there after a restart');
     const theirs = (await getJson(await get(bob))) as { entries: unknown[] };
     assert(theirs.entries.length === 0, 'another member must not see it');
-    assert(existsSync(join(dir, 'food.db')), 'the log should live in MOSAICO_DATA_DIR');
+    assert(existsSync(join(dir, 'mosaico.db')), 'the log should live in MOSAICO_DATA_DIR');
 
     assert((await get(alice, '?days=0')).status === 400 && (await get(alice, '?days=91')).status === 400, 'days is 1 to 90');
     const bad = await POST(new NextRequest('http://localhost:3000/api/food/log', { method: 'POST', body: '{nope', headers: { cookie: alice } }));
@@ -1522,7 +1522,117 @@ async function verifyScan() {
   }
 }
 
+async function verifyStravaLink() {
+  const { mkdtempSync, rmSync } = await import('fs');
+  const { tmpdir } = await import('os');
+  const { join } = await import('path');
+  const { createStravaHandlers, createTokenSource, stravaStatus } = await import('../lib/strava/link');
+  const { closeDataDb } = await import('../lib/data/db');
+  const { createSession, SESSION_COOKIE: COOKIE } = await import('../lib/auth/session');
+
+  const dir = mkdtempSync(join(tmpdir(), 'mosaico-strava-'));
+  const keys = ['MOSAICO_DATA_DIR', 'MOSAICO_MOCK', 'STRAVA_CLIENT_ID', 'STRAVA_CLIENT_SECRET', 'STRAVA_REDIRECT_URI'] as const;
+  const env = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  for (const k of keys) delete process.env[k];
+  process.env.MOSAICO_DATA_DIR = dir;
+
+  let t = Date.parse('2026-11-28T04:00:00Z');
+  const seen: { url: string; body: string }[] = [];
+  let refreshAnswer: 'ok' | 'revoked' = 'ok';
+  const fakeStrava = (async (url: string, init?: RequestInit) => {
+    const body = String(init?.body ?? '');
+    seen.push({ url, body });
+    if (url === 'https://www.strava.com/oauth/token') {
+      const b = JSON.parse(body) as Record<string, string>;
+      assert(b.client_secret === 'strava-secret', 'the token call should carry the client secret (server side)');
+      if (b.grant_type === 'authorization_code') {
+        return Response.json({ access_token: 'acc-1', refresh_token: 'ref-1', expires_at: t / 1000 + 21600, athlete: { id: 4242 } });
+      }
+      if (refreshAnswer === 'revoked') return Response.json({ message: 'Bad Request' }, { status: 400 });
+      assert(b.grant_type === 'refresh_token' && b.refresh_token === 'ref-1', 'an expired token should be refreshed with the refresh token');
+      return Response.json({ access_token: 'acc-2', refresh_token: 'ref-2', expires_at: t / 1000 + 21600 });
+    }
+    if (url === 'https://www.strava.com/oauth/deauthorize') return Response.json({ access_token: 'x' });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch;
+  const strava = createStravaHandlers({ fetchImpl: fakeStrava, now: () => t });
+  const tokens = createTokenSource({ fetchImpl: fakeStrava, now: () => t });
+  const alice = `${COOKIE}=${createSession('Alice', 'a-code')}`;
+  const req = (path: string, cookie: string | null = alice, init: { method?: string; headers?: Record<string, string> } = {}) =>
+    new NextRequest(`http://localhost:3000${path}`, { method: init.method ?? 'GET', headers: { ...(cookie ? { cookie } : {}), ...(init.headers ?? {}) } });
+
+  try {
+    assert((await strava.connect(req('/api/strava/connect', null))).status === 401, 'connecting should need a session');
+    assert((await strava.connect(req('/api/strava/connect'))).status === 503, 'without client credentials it should be 503');
+    assert((await getJson(await strava.status(req('/api/strava/status')))).configured === false, 'status should say Strava is not set up');
+
+    process.env.STRAVA_CLIENT_ID = '12345';
+    process.env.STRAVA_CLIENT_SECRET = 'strava-secret';
+    const go = await strava.connect(req('/api/strava/connect'));
+    const to = new URL(go.headers.get('location') ?? '');
+    assert(go.status === 307 && to.origin === 'https://www.strava.com' && to.pathname === '/oauth/authorize', 'connect should send the member to Strava');
+    assert(to.searchParams.get('scope') === 'read,activity:read', 'only read and activity:read should be asked for');
+    assert(to.searchParams.get('redirect_uri') === 'http://localhost:3000/api/strava/callback', 'Strava should come back to the callback');
+    assert(!to.toString().includes('strava-secret'), 'the client secret must never go to the browser');
+    const state = to.searchParams.get('state') ?? '';
+    assert(state.length >= 32, 'the state should be long and random');
+
+    // The callback arrives without the session cookie (SameSite=Strict, cross-site); the state names the member.
+    assert(
+      (await strava.callback(req(`/api/strava/callback?state=${state}&code=c1&scope=read`, null))).headers.get('content-type')?.includes('html'),
+      'the callback should answer a page',
+    );
+    assert(stravaStatus('Alice').connected === false, 'a link without activity:read should be refused');
+    const again = await strava.connect(req('/api/strava/connect'));
+    const state2 = new URL(again.headers.get('location') ?? '').searchParams.get('state') ?? '';
+    const back = await strava.callback(req(`/api/strava/callback?state=${state2}&code=c2&scope=read,activity:read`, null));
+    const html = await back.text();
+    assert(html.includes('url=/?strava=connected') && !html.includes('acc-1') && !html.includes('ref-1'), 'the callback should link the member and never show a token');
+    const replay = await strava.callback(req(`/api/strava/callback?state=${state2}&code=c3&scope=read,activity:read`, null));
+    assert((await replay.text()).includes('strava=expired'), 'a state should work only once');
+    const status = (await getJson(await strava.status(req('/api/strava/status')))) as Record<string, unknown>;
+    assert(status.connected === true && status.athleteId === '4242', 'status should say Alice is linked');
+    assert(!JSON.stringify(status).includes('acc-') && !JSON.stringify(status).includes('ref-'), 'status must never return a token');
+    const bob = `${COOKIE}=${createSession('Bob', 'b-code')}`;
+    assert((await getJson(await strava.status(req('/api/strava/status', bob)))).connected === false, "another member must not get Alice's link");
+
+    // Survives a restart; refreshes on expiry.
+    closeDataDb();
+    assert((await tokens('Alice')) === 'acc-1', 'the link should survive a restart');
+    t += 6 * 3600 * 1000;
+    assert((await tokens('Alice')) === 'acc-2', 'an expired token should be refreshed');
+    assert((await tokens('Alice')) === 'acc-2', 'the refreshed token should be kept');
+    t += 6 * 3600 * 1000;
+    refreshAnswer = 'revoked';
+    assert((await tokens('Alice')) === null && stravaStatus('Alice').connected === false, 'a revoked link should be forgotten');
+
+    // Disconnect: cross-site refused; otherwise revoked on Strava and deleted.
+    refreshAnswer = 'ok';
+    const s3 = new URL((await strava.connect(req('/api/strava/connect'))).headers.get('location') ?? '').searchParams.get('state') ?? '';
+    await strava.callback(req(`/api/strava/callback?state=${s3}&code=c4&scope=read,activity:read`, null));
+    assert((await strava.disconnect(req('/api/strava/disconnect', alice, { method: 'POST', headers: { origin: 'https://evil.example' } }))).status === 403, 'a cross-site disconnect should be refused');
+    const off = await strava.disconnect(req('/api/strava/disconnect', alice, { method: 'POST' }));
+    assert(off.status === 200 && stravaStatus('Alice').connected === false, 'disconnect should remove the tokens');
+    assert(seen.some((s) => s.url === 'https://www.strava.com/oauth/deauthorize'), 'disconnect should revoke access on Strava');
+
+    // Mock mode: links a mock athlete with no Strava.
+    process.env.MOSAICO_MOCK = '1';
+    const calls = seen.length;
+    const mock = await strava.connect(req('/api/strava/connect'));
+    assert(mock.status === 307 && (mock.headers.get('location') ?? '').endsWith('/?strava=connected'), 'mock connect should come straight back');
+    assert(stravaStatus('Alice').connected === true && seen.length === calls, 'mock mode should link without calling Strava');
+  } finally {
+    closeDataDb();
+    rmSync(dir, { recursive: true, force: true });
+    for (const k of keys) {
+      if (env[k] === undefined) delete process.env[k];
+      else process.env[k] = env[k];
+    }
+  }
+}
+
 async function main() {
+  await verifyStravaLink();
   await verifyScan();
   await verifyFoodLog();
   await verifyBarcodeLookup();

@@ -26,6 +26,10 @@ async function main() {
   const key = createCallKey('Aina Test', sessionId);
   assert(callFor(key)?.member === 'Aina Test' && callFor('nope') === null, 'a call key names one member');
   assert(callFor(key, Date.now() + 61 * 60 * 1000) === null, 'a call key expires after an hour');
+  assert(callFor(`${key.slice(0, -2)}AA`) === null && !key.includes(sessionId), 'a changed key is refused, and the session id is not readable in it');
+  process.env.PROCESSOR_TOKEN = 'another-mac';
+  assert(callFor(key) === null, 'a key made with another secret is refused');
+  process.env.PROCESSOR_TOKEN = 'processor-token';
 
   setBudget('Aina Test', 2000);
   addEntry('Aina Test', { at: new Date().toISOString(), food: { name: 'Milk coffee', kcalPerServing: 89, source: 'manual' }, servings: 1, kcal: 89, source: 'manual' });

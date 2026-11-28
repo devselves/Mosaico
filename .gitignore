@@ -4,3 +4,5 @@
 # BMAD (local only)
 _bmad/
 _bmad-output/
+__pycache__/
+*.pyc

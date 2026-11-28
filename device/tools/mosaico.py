@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Small client for the ESP-Mosaico's ESP-Claw HTTP API. Standard library only.
+
+The device address comes from MOSAICO_URL (for example http://192.168.x.y);
+it is never stored in the repository.
+
+    mosaico.py status
+    mosaico.py ls /skills
+    mosaico.py get /router_rules/router_rules.json [local_file]
+    mosaico.py put local_file /skills/mosaico_twin/scripts/twin.lua
+    mosaico.py mkdir /skills/mosaico_twin/scripts
+    mosaico.py send "/twin start"          chat message to the device (web IM)
+    mosaico.py twin GET state              call the twin Lua app
+    mosaico.py twin POST face '{"mood":"alert"}'
+    mosaico.py deploy                      upload device/skills/mosaico_twin
+    mosaico.py boot-rule install|remove    add or remove the rule that starts the twin at boot
+    mosaico.py restart                     restart the device (applies router rule changes)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+SKILL_DIR = Path(__file__).resolve().parent.parent / "skills" / "mosaico_twin"
+REMOTE_SKILL = "/skills/mosaico_twin"
+TIMEOUT = 20
+
+
+def base_url() -> str:
+    url = os.environ.get("MOSAICO_URL", "").rstrip("/")
+    if not url:
+        sys.exit("set MOSAICO_URL to the device address, for example http://192.168.x.y")
+    return url
+
+
+def request(method: str, path: str, body: bytes | None = None, content_type: str | None = None,
+            timeout: float = TIMEOUT) -> tuple[int, str, bytes]:
+    req = urllib.request.Request(base_url() + path, data=body, method=method)
+    if content_type:
+        req.add_header("Content-Type", content_type)
+    req.add_header("Accept-Encoding", "identity")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.headers.get("Content-Type", ""), resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.headers.get("Content-Type", ""), err.read()
+
+
+def ok_or_exit(status: int, payload: bytes, what: str) -> bytes:
+    if status >= 400:
+        sys.exit(f"{what} failed: HTTP {status}: {payload[:300].decode(errors='replace')}")
+    return payload
+
+
+def remote_file_path(path: str) -> str:
+    return "/files" + urllib.parse.quote(path)
+
+
+def cmd_status() -> None:
+    status, _, payload = request("GET", "/api/status")
+    print(ok_or_exit(status, payload, "status").decode())
+
+
+def cmd_ls(path: str) -> None:
+    status, _, payload = request("GET", "/api/files?path=" + urllib.parse.quote(path))
+    data = json.loads(ok_or_exit(status, payload, "ls"))
+    for entry in data.get("entries", []):
+        kind = "d" if entry.get("is_dir") else "-"
+        print(f"{kind} {entry.get('size', 0):>8} {entry['path']}")
+
+
+def cmd_get(path: str, out: str | None) -> None:
+    status, _, payload = request("GET", remote_file_path(path))
+    data = ok_or_exit(status, payload, "get")
+    if out:
+        Path(out).write_bytes(data)
+        print(f"saved {len(data)} bytes to {out}")
+    else:
+        sys.stdout.buffer.write(data)
+
+
+def cmd_mkdir(path: str) -> None:
+    body = json.dumps({"path": path, "recursive": True}).encode()
+    status, _, payload = request("POST", "/api/files/mkdir", body, "application/json")
+    ok_or_exit(status, payload, "mkdir")
+
+
+def cmd_put(local: str, remote: str) -> None:
+    data = Path(local).read_bytes()
+    status, _, payload = request("POST", "/api/files/upload?path=" + urllib.parse.quote(remote), data,
+                                 "application/octet-stream")
+    ok_or_exit(status, payload, "upload")
+    print(f"uploaded {len(data)} bytes to {remote}")
+
+
+def cmd_send(text: str, session: str = "mosaico-tools") -> None:
+    body = json.dumps({"session": session, "client_message_id": str(uuid.uuid4()), "text": text,
+                       "files": []}).encode()
+    status, _, payload = request("POST", "/api/webim/send", body, "application/json")
+    print(ok_or_exit(status, payload, "send").decode())
+
+
+def cmd_twin(method: str, route: str, body: str | None) -> None:
+    data = body.encode() if body is not None else (b"{}" if method == "POST" else None)
+    started = time.monotonic()
+    status, ctype, payload = request(method, "/api/lua/twin/" + route.lstrip("/"), data,
+                                     "application/json" if data is not None else None)
+    elapsed = (time.monotonic() - started) * 1000
+    if ctype.startswith(("application/json", "text/")):
+        print(f"HTTP {status} {ctype} {elapsed:.0f} ms\n{payload.decode(errors='replace')}")
+    else:
+        print(f"HTTP {status} {ctype} {elapsed:.0f} ms, {len(payload)} bytes")
+
+
+def cmd_deploy() -> None:
+    for local in sorted(SKILL_DIR.rglob("*")):
+        if local.is_dir():
+            continue
+        remote = REMOTE_SKILL + "/" + local.relative_to(SKILL_DIR).as_posix()
+        cmd_mkdir(remote.rsplit("/", 1)[0])
+        cmd_put(str(local), remote)
+
+
+RULES_PATH = "/router_rules/router_rules.json"
+BOOT_RULE_ID = "mosaico_twin_boot"
+BOOT_RULE = {
+    "id": BOOT_RULE_ID,
+    "description": "Start the Mosaico twin (device/skills/mosaico_twin) once the device finishes booting.",
+    "enabled": True,
+    "consume_on_match": False,
+    "ack": "mosaico twin started",
+    "match": {"source_cap": "app_claw", "event_type": "startup", "event_key": "boot_completed",
+              "content_type": "trigger"},
+    "actions": [{"type": "run_script", "input": {"path": "/nand" + REMOTE_SKILL + "/scripts/twin.lua",
+                                                  "args": {}, "async": True}}],
+}
+
+
+def cmd_boot_rule(action: str) -> None:
+    """Edit router_rules.json in place: only our rule is added or removed; the others are kept as they are."""
+    status, _, payload = request("GET", remote_file_path(RULES_PATH))
+    rules = json.loads(ok_or_exit(status, payload, "read rules"))
+    if not isinstance(rules, list):
+        sys.exit("router_rules.json is not a list; not touching it")
+    kept = [r for r in rules if not (isinstance(r, dict) and r.get("id") == BOOT_RULE_ID)]
+    if action == "install":
+        kept.insert(0, BOOT_RULE)
+    elif action != "remove":
+        sys.exit("boot-rule takes install or remove")
+    data = (json.dumps(kept, indent=2) + "\n").encode()
+    status, _, payload = request("POST", "/api/files/upload?path=" + urllib.parse.quote(RULES_PATH), data,
+                                 "application/octet-stream")
+    ok_or_exit(status, payload, "write rules")
+    print(f"{action}ed {BOOT_RULE_ID}: {len(rules)} rules before, {len(kept)} after; restart to apply")
+
+
+def cmd_restart() -> None:
+    status, _, payload = request("POST", "/api/restart", b"{}", "application/json")
+    print(ok_or_exit(status, payload, "restart").decode() or f"HTTP {status}")
+
+
+def main(argv: list[str]) -> None:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return
+    cmd, args = argv[0], argv[1:]
+    if cmd == "status":
+        cmd_status()
+    elif cmd == "ls":
+        cmd_ls(args[0] if args else "/")
+    elif cmd == "get":
+        cmd_get(args[0], args[1] if len(args) > 1 else None)
+    elif cmd == "put":
+        cmd_put(args[0], args[1])
+    elif cmd == "mkdir":
+        cmd_mkdir(args[0])
+    elif cmd == "send":
+        cmd_send(" ".join(args))
+    elif cmd == "twin":
+        cmd_twin(args[0].upper(), args[1], args[2] if len(args) > 2 else None)
+    elif cmd == "deploy":
+        cmd_deploy()
+    elif cmd == "boot-rule":
+        cmd_boot_rule(args[0] if args else "")
+    elif cmd == "restart":
+        cmd_restart()
+    else:
+        sys.exit(f"unknown command {cmd!r}; see --help")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

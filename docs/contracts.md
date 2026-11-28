@@ -98,13 +98,16 @@ One long-running Lua job on the ESP-Mosaico, using the firmware's `http_server` 
 
 | Route | Body | Returns |
 |---|---|---|
-| `GET /api/lua/twin/state` | | `{ device, face, environment }` as the device sees them, plus `events` since the last poll (for example `{ "type": "lifted", "at": ms }`) |
-| `POST /api/lua/twin/face` | `{ "mood": "alert" }` | `204`; the device face changes |
-| `POST /api/lua/twin/radar` | `{ "rings": [...], "nodes": [...] }` | `204`; the device redraws its radar |
-| `POST /api/lua/twin/verdict` | a `Verdict` | `204`; the device shows it (face, LEDs, vibration) |
-| `POST /api/lua/twin/capture` | `{}` | the camera frame bytes, with its content type |
+| `GET /api/lua/twin/ping` | | `{ ok, uptime, ui_started, queues }` |
+| `GET /api/lua/twin/state?since=<seq>` | | `{ device, face, environment, events?, view, showing_result, hw_errors, uptime }`; `events` lists `{ seq, type, at }` (type lifted, moving, placed or still; `at` in device milliseconds) with `seq` above `since`, and is **omitted when empty**; `environment.light` also carries `raw` |
+| `POST /api/lua/twin/face` | `{ "mood": "alert" }` | `204`; `400` for an unknown mood |
+| `POST /api/lua/twin/view` | `{ "view": "face" }` or `"radar"` | `204` |
+| `POST /api/lua/twin/radar` | `{ "rings": [...], "nodes": [...] }` | `204`; nodes beyond about 2 KB of JSON are dropped |
+| `POST /api/lua/twin/verdict` | a `Verdict` | `204`; shown for 30 s (face, kcal, LEDs) |
+| `POST /api/lua/twin/clear` | `{}` | `204`; clears the shown result |
+| `POST /api/lua/twin/capture` | `{}` | `{ ok, path, bytes, width, height }`, about 3 s; then fetch the JPEG with `GET /files/captures/latest.jpg` (the Lua HTTP server cuts binary bodies, the file API does not) |
 
-The device has no HTTP client, so it never calls the web app; the web app polls `state` and acts on its `events`. The device's own web UI has no login, so no secret, token or member code is ever sent to it.
+`503` with `{ ok: false, error }` means the UI job or the camera is not available. The device has no HTTP client, so it never calls the web app; the web app polls `state` (keeping the last `seq` it saw) and acts on its `events`. The device's own web UI has no login, so no secret, token or member code is ever sent to it. Verified behaviour and gotchas: [device.md](device.md#verified-on-our-unit-2026-11-28).
 
 ## 5. Sign-in with devself-team
 

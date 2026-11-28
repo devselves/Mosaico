@@ -1,0 +1,249 @@
+-- Mosaico twin, UI job: owns the screen, the IMU, the PIR, the light sensor and the LEDs.
+-- Started by twin.lua. Receives commands on the "twin_cmd" queue and publishes its state
+-- on "twin_state" (both JSON strings). docs/contracts.md, sections 1 and 4.
+
+local display = require("display")
+local json = require("json")
+local thread = require("thread")
+local system = require("system")
+local delay = require("delay")
+local Pose = require("lib.pose")
+local Face = require("lib.face")
+local Radar = require("lib.radar")
+
+local CMD_Q, STATE_Q = "twin_cmd", "twin_state"
+local TICK_MS = 50                 -- 20 Hz sensors, 10 Hz drawing
+local G = 16384.0                  -- BMI270 counts per g at the board's +-2 g range
+local LDR_ZERO = 2196
+local PIR_GPIO, LDR_GPIO, LED_GPIO, LED_COUNT = 5, 46, 38, 6
+local RESULT_MS = 30000
+local FOCUS_MS = 2500
+local MAX_EVENTS = 10
+
+local function try(fn, ...)
+  local ok, value = pcall(fn, ...)
+  if ok then return value end
+  return nil, value
+end
+
+-- Hardware, each part optional -------------------------------------------------
+local hw_errors = {}
+local imu_mod = try(require, "imu")
+local imu, imu_err = nil, nil
+if imu_mod then imu, imu_err = try(imu_mod.new, { device = "imu_sensor" }) end
+if not imu then hw_errors.imu = tostring(imu_err) end
+
+local gpio = try(require, "gpio")
+local pir_ok = gpio and pcall(gpio.set_direction, PIR_GPIO, "input")
+if not pir_ok then hw_errors.pir = "gpio unavailable" end
+
+local adc = try(require, "adc")
+local ldr, ldr_err = nil, nil
+if adc then
+  -- The stock driver uses 12 dB where the chip has it; the ESP32-S31 has a single attenuation.
+  ldr, ldr_err = try(adc.new, LDR_GPIO, { atten = adc.ATTEN_DB_12 })
+  if not ldr then ldr, ldr_err = try(adc.new, LDR_GPIO) end
+end
+if not ldr then hw_errors.ldr = tostring(ldr_err) end
+
+local led_mod = try(require, "led_strip")
+local strip, strip_err = nil, nil
+if led_mod then strip, strip_err = try(led_mod.new, LED_GPIO, LED_COUNT) end
+if not strip then hw_errors.leds = tostring(strip_err) end
+
+local screen = display.open()
+local info = screen:info()
+local W, H = info.width, info.height
+local color = display.color
+
+-- State ------------------------------------------------------------------------
+local pose = Pose.new()
+local st = {
+  mood = "calm",
+  view = "face",
+  radar = nil,
+  verdict = nil,
+  verdict_until = 0,
+  focus_until = 0,
+  accel = nil,
+  motion = nil,
+  light = nil,
+  light_raw = nil,
+  events = {},
+  seq = 0,
+}
+
+local function push_event(kind, now)
+  st.seq = st.seq + 1
+  table.insert(st.events, { seq = st.seq, type = kind, at = now })
+  while #st.events > MAX_EVENTS do table.remove(st.events, 1) end
+end
+
+-- LEDs -------------------------------------------------------------------------
+local LEVEL_RGB = {
+  high = { 200, 30, 30 }, medium = { 200, 120, 0 }, low = { 20, 160, 60 }, unknown = { 90, 90, 90 },
+}
+local function leds(rgb)
+  if not strip then return end
+  if rgb then
+    for i = 0, LED_COUNT - 1 do strip:set_pixel(i, rgb[1], rgb[2], rgb[3]) end
+  else
+    strip:clear()
+  end
+  pcall(strip.refresh, strip)
+end
+
+-- Commands ---------------------------------------------------------------------
+local LEVEL_MOOD = { high = "alert", medium = "think", low = "calm", unknown = "busy" }
+
+local function handle(msg, now)
+  local ok, cmd = pcall(json.decode, msg)
+  if not ok or type(cmd) ~= "table" then return end
+  if cmd.cmd == "face" and Face.MOODS[cmd.mood] then
+    st.mood = cmd.mood
+  elseif cmd.cmd == "view" and (cmd.view == "face" or cmd.view == "radar") then
+    st.view = cmd.view
+  elseif cmd.cmd == "radar" and type(cmd.radar) == "table" then
+    st.radar = cmd.radar
+  elseif cmd.cmd == "verdict" and type(cmd.verdict) == "table" then
+    st.verdict = cmd.verdict
+    st.verdict_until = now + RESULT_MS
+    leds(LEVEL_RGB[cmd.verdict.level] or LEVEL_RGB.unknown)
+  elseif cmd.cmd == "clear" then
+    st.verdict, st.verdict_until = nil, 0
+    leds(nil)
+  end
+end
+
+-- Sensors ----------------------------------------------------------------------
+local function read_imu(now)
+  if not imu then return end
+  local sample = try(imu.read, imu)
+  if not sample or not sample.accel then return end
+  local ax, ay, az = sample.accel.x / G, sample.accel.y / G, sample.accel.z / G
+  st.accel = { x = ax, y = ay, z = az }
+  local state, changed = pose:update(ax, ay, az, now)
+  if changed then
+    push_event(state, now)
+    if state == "lifted" then st.focus_until = now + FOCUS_MS end
+  end
+end
+
+local function read_slow()
+  if pir_ok then
+    local level = try(gpio.get_level, PIR_GPIO)
+    if level ~= nil then st.motion = (level == 1) end
+  end
+  if ldr then
+    local raw = try(ldr.read_raw, ldr)
+    if raw then
+      st.light_raw = raw
+      -- On the ESP32-S31, even ADC channels read inverted: the code falls from LDR_ZERO as light rises.
+      -- GPIO 46 read 0 under bright office light, so it is taken as inverted (not yet checked by covering it).
+      local level = LDR_ZERO - raw
+      local pct = math.floor(math.max(0, math.min(1, level / LDR_ZERO)) * 100 + 0.5)
+      st.light = pct
+    end
+  end
+end
+
+-- Drawing ----------------------------------------------------------------------
+local function current_mood(now)
+  if st.verdict and now < st.verdict_until then
+    return LEVEL_MOOD[st.verdict.level] or st.mood
+  end
+  if now < st.focus_until then return "focus" end
+  return st.mood
+end
+
+local function draw(now)
+  local t = now / 1000.0
+  screen:begin({ clear = "#0b1412" })
+  local showing_result = st.verdict and now < st.verdict_until
+  if not showing_result and st.verdict then
+    st.verdict = nil
+    leds(nil)
+  end
+
+  if st.view == "radar" and not showing_result then
+    Radar.draw(screen, color, st.radar, W // 2, H // 2, math.floor(W * 0.45))
+    Face.draw(screen, color, current_mood(now), t, W // 2, H // 2, 34)
+  else
+    local cy = showing_result and math.floor(H * 0.32) or math.floor(H * 0.42)
+    local radius = showing_result and math.floor(W * 0.2) or math.floor(W * 0.28)
+    Face.draw(screen, color, current_mood(now), t, W // 2, cy, radius)
+    if showing_result then
+      local v = st.verdict
+      local food = type(v.food) == "table" and v.food or {}
+      local kcal = food.kcalPerServing or food.kcalPer100g
+      local big = kcal and (tostring(math.floor(kcal + 0.5)) .. " kcal") or "?"
+      local bw = screen:measure_text(big, { font_size = 56 })
+      screen:text((W - bw) // 2, math.floor(H * 0.58), big, { font_size = 56, color = "#ffffff" })
+      local name = tostring(food.name or v.summary or "")
+      if #name > 30 then name = name:sub(1, 29) .. "." end
+      local nw = screen:measure_text(name, { font_size = 24 })
+      screen:text(math.max(8, (W - nw) // 2), math.floor(H * 0.74), name, { font_size = 24, color = "#9fd8c4" })
+    else
+      local line = string.format("%s  light %s%%  %s", pose.state, tostring(st.light or "-"),
+        st.motion and "motion" or "")
+      local lw = screen:measure_text(line, { font_size = 20 })
+      screen:text(math.max(8, (W - lw) // 2), math.floor(H * 0.82), line, { font_size = 20, color = "#5f8f80" })
+    end
+  end
+  screen:present()
+end
+
+-- State out --------------------------------------------------------------------
+local function publish(now)
+  local out = json.encode({
+    face = { mood = current_mood(now) },
+    environment = {
+      pose = pose.state,
+      accel = st.accel,
+      motion = st.motion ~= nil and { detected = st.motion } or nil,
+      light = st.light ~= nil and { percent = st.light, raw = st.light_raw } or nil,
+    },
+    events = st.events,
+    hw_errors = hw_errors,
+    view = st.view,
+    showing_result = st.verdict ~= nil,
+    uptime = system.uptime(),
+  })
+  local sent = thread.sync.queue_send(STATE_Q, out, 0)
+  if not sent then
+    thread.sync.queue_recv(STATE_Q, 0) -- drop the oldest so the newest always fits
+    thread.sync.queue_send(STATE_Q, out, 0)
+  end
+end
+
+-- Run --------------------------------------------------------------------------
+leds(nil)
+local tick = 0
+local period = delay.periodic(TICK_MS)
+local ok, err = xpcall(function()
+  while true do
+    local now = system.millis()
+    for _ = 1, 8 do
+      local msg = thread.sync.queue_recv(CMD_Q, 0)
+      if not msg then break end
+      handle(msg, now)
+    end
+    read_imu(now)
+    if tick % 5 == 0 then read_slow() end
+    if tick % 2 == 0 then draw(now) end
+    if tick % 5 == 0 then publish(now) end
+    tick = tick + 1
+    period:wait()
+  end
+end, debug.traceback)
+
+leds(nil)
+pcall(screen.close, screen)
+if imu then pcall(imu.close, imu) end
+if ldr then pcall(ldr.close, ldr) end
+if strip then pcall(strip.close, strip) end
+if pir_ok then pcall(gpio.close, PIR_GPIO) end
+if not ok then
+  print("[twin-ui] " .. tostring(err))
+  error(err)
+end

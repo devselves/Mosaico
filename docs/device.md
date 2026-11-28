@@ -63,13 +63,33 @@ From the module READMEs in [espressif/esp-claw](https://github.com/espressif/esp
 - A skill is `/skills/<name>/SKILL.md` (JSON front matter with name, description and capability groups, then instructions for the agent) plus Lua scripts in `/skills/<name>/scripts/`. On the board: `ai_create_quick`, `current_weather`, `light_switch`, `plan_mode`, `scheduled_task`.
 - `light_switch` refers to a `board_hardware_info` skill that is not on the board.
 - `/router_rules/router_rules.json` maps events (source, type, key, content) to actions: `run_script`, `run_agent`, `call_cap`, `send_message`. Example: on `boot_completed`, run `led_strip_switch.lua` with arguments (disabled).
-- `run_script` takes `path` (absolute, such as `/fatfs/skills/.../x.lua`), `args` and `async`. A rule can start a script at boot (`source_cap=app_claw`, `event_type=startup`, `event_key=boot_completed`) or on a chat command such as `/run`, with no LLM involved.
+- `run_script` takes `path` (absolute: `/nand/skills/.../x.lua`; the `/fatfs/...` paths in the stock rules are stale, there is no such mount), `args` and `async`. A rule can start a script at boot (`source_cap=app_claw`, `event_type=startup`, `event_key=boot_completed`).
+- Rules are read at boot only; uploading `router_rules.json` changes nothing until a restart.
+- **`/api/webim/send` does not reach the router**: it goes straight to the LLM agent, so a chat command cannot start a script. The USB serial console can (`lua --run-async --path …`), and so can a boot rule.
+
+## Verified on our unit (2026-11-28)
+
+The twin (`device/skills/mosaico_twin`) runs on the board, started at boot by the rule `mosaico_twin_boot` (`device/tools/mosaico.py boot-rule install`, then `restart`).
+
+| Item | Result |
+|---|---|
+| Boot rule starts the twin | yes; `/api/lua/twin/ping` answers 18 s after a restart |
+| Two async jobs (HTTP, UI) with named queues | yes; an 8 × 4096-byte queue was not created (memory), 4 × 2048 is |
+| IMU (`imu.new({device = "imu_sensor"})`) | raw counts, 16384 per g; at rest z = 0.999 g, magnitude spread 0.0045 g over 9 s |
+| Pose events | lifted, moving, placed and still were reported while the board was handled; not yet timed |
+| Camera | sensor gives 1280×720 UYVY; resize to 640×360 and convert to JPEG in Lua: 35 KB, about 3.1 s per capture |
+| Lua HTTP server and binary data | **binary bodies are cut at the first NUL byte**: a JPEG came back as 4 bytes. The twin saves the JPEG to `/nand/captures/latest.jpg` and the Mac fetches it with `GET /files/captures/latest.jpg` |
+| Light sensor (GPIO 46) | the ESP32-S31 rejects `ATTEN_DB_12`, so the default is used. Raw 0 under bright light, so the channel is taken as inverted (percent = (2196 − raw) / 2196); not yet checked by covering it |
+| PIR (GPIO 5) | reads; not yet checked by waving at it |
+| LEDs (WS2812 on GPIO 38, 6 LEDs) | the strip opens without error; colours not yet seen |
+| Face, result and radar on the screen | the routes accept them and the state reflects them; **not yet seen on the screen** |
+| Empty Lua tables in JSON | encode as `{}`, so the twin omits `events` when there are none |
+
+Gotchas from the firmware source (not tried): a single click of the AI button stops the Lua job that holds the screen; `print` output goes to the job log, not to `/ws/logs`; Lua has no battery reading (the fuel gauge module is off); BLE is not available to Lua; at most 4 async Lua jobs, 64 KB per script.
 
 ## Not verified yet
 
-- Anything above taken from the firmware source rather than our unit: the chip, the IMU, the Lua APIs.
-- Capturing a photo, drawing on the screen next to the stock UI and serving HTTP from Lua: the phase 0 spike.
-- Whether rule paths under `/fatfs/` and the file API's `/nand` storage are the same files.
+- What the screen shows (face, result, radar), the LED colours, the PIR and the light sensor direction.
 - Whether the `trial` LLM provider works, and English speech recognition quality.
 - Whether the MCP client can be configured at all (the web UI has no settings for it).
 

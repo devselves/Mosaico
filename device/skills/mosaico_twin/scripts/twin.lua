@@ -1,0 +1,165 @@
+-- Mosaico twin, HTTP job: the device side of the twin (docs/contracts.md, section 4).
+-- Serves /api/lua/twin/..., starts ui.lua (screen, sensors, LEDs) as a second job, and
+-- talks to it through two named queues. Start this one; it starts the other.
+
+local http = require("http_server")
+local json = require("json")
+local system = require("system")
+local thread = require("thread")
+
+local APP_ID = "twin"
+local CMD_Q, STATE_Q = "twin_cmd", "twin_state"
+local UI_JOB = "twin-ui"
+local MOODS = { calm = true, busy = true, think = true, alert = true, focus = true }
+
+local here = (debug.getinfo(1, "S").source or ""):match("^@(.*/)") or "/nand/skills/mosaico_twin/scripts/"
+
+-- Queues and the UI job --------------------------------------------------------
+local CMD_ITEM = 2048
+local queues = {}
+for _, q in ipairs({ { CMD_Q, 4, CMD_ITEM }, { STATE_Q, 4, 4096 } }) do
+  local ok, r1, r2 = pcall(thread.sync.queue_create, q[1], { depth = q[2], item_size = q[3] })
+  queues[q[1]] = ok and (r1 and "ok" or tostring(r2)) or tostring(r1)
+end
+
+local ui_started, ui_info = thread.start(here .. "ui.lua", {}, { name = UI_JOB, replace = true, timeout_ms = 0 })
+
+local latest = nil
+local function drain()
+  while true do
+    local msg = thread.sync.queue_recv(STATE_Q, 0)
+    if not msg then break end
+    latest = msg
+  end
+  if not latest then return nil end
+  local ok, state = pcall(json.decode, latest)
+  return ok and state or nil
+end
+
+local function send(cmd)
+  local payload = json.encode(cmd)
+  if #payload > CMD_ITEM then
+    return false, "too large"
+  end
+  return thread.sync.queue_send(CMD_Q, payload, 200)
+end
+
+local function body_json(req)
+  if type(req.body) ~= "string" or req.body == "" then return {} end
+  local ok, data = pcall(json.decode, req.body)
+  if ok and type(data) == "table" then return data end
+  return nil
+end
+
+local function bad(msg) return { json = { ok = false, error = msg }, status = 400 } end
+local function sent_or_busy(ok, err)
+  if ok then return nil end -- 204
+  return { json = { ok = false, error = "ui queue: " .. tostring(err) }, status = 503 }
+end
+
+-- Camera -----------------------------------------------------------------------
+local CAPTURE_DIR = "/nand/captures"
+local CAPTURE_FILE = CAPTURE_DIR .. "/latest.jpg"
+
+local function capture()
+  local ok_cam, camera = pcall(require, "camera")
+  local ok_img, image = pcall(require, "image")
+  if not ok_cam or not ok_img then return nil, "camera or image module missing" end
+  local devices = camera.list_devices()
+  if type(devices) ~= "table" or #devices == 0 then return nil, "no camera device" end
+  local opened, err = pcall(camera.open, devices[1].path)
+  if not opened then return nil, "camera.open failed: " .. tostring(err) end
+  local bytes, info
+  local ok, run_err = pcall(function()
+    local first = camera.get_frame(1000) -- the first frame after opening is often dark; drop it
+    if first then first:release() end
+    local frame <close> = camera.get_frame(3000)
+    if not frame then error("no frame") end
+    local src = frame:info()
+    local small <close> = image.resize(frame, { width = 640, height = math.floor(640 * src.height / src.width) })
+    local jpeg <close> = image.convert(small, image.JPEG)
+    pcall(require("storage").mkdir, CAPTURE_DIR)
+    image.save_file(CAPTURE_FILE, jpeg)
+    local out = jpeg:info()
+    bytes = out.bytes
+    info = { width = out.width, height = out.height, source_format = src.pixel_format,
+             source_width = src.width, source_height = src.height }
+  end)
+  pcall(camera.close)
+  if not ok then return nil, tostring(run_err) end
+  return bytes, info
+end
+
+-- Routes -----------------------------------------------------------------------
+local app = http.app(APP_ID)
+
+app:get("/ping", function(_req)
+  return { json = { ok = true, app = APP_ID, uptime = system.uptime(), ui_started = ui_started == true,
+                    ui = ui_started and nil or tostring(ui_info), queues = queues } }
+end)
+
+app:get("/state", function(req)
+  local state = drain()
+  if not state then
+    return { json = { ok = false, error = "no state from the ui job yet" }, status = 503 }
+  end
+  local since = tonumber(req.query and req.query.since) or 0
+  local events = {}
+  for _, e in ipairs(state.events or {}) do
+    if (e.seq or 0) > since then events[#events + 1] = e end
+  end
+  state.events = (#events > 0) and events or nil -- an empty Lua table would encode as {}, so omit it
+  state.device = { online = true, operator = nil, battery = nil }
+  return { json = state }
+end)
+
+app:post("/face", function(req)
+  local data = body_json(req)
+  if not data or not MOODS[data.mood] then return bad("mood must be calm, busy, think, alert or focus") end
+  return sent_or_busy(send({ cmd = "face", mood = data.mood }))
+end)
+
+app:post("/view", function(req)
+  local data = body_json(req)
+  if not data or (data.view ~= "face" and data.view ~= "radar") then return bad("view must be face or radar") end
+  return sent_or_busy(send({ cmd = "view", view = data.view }))
+end)
+
+app:post("/radar", function(req)
+  local data = body_json(req)
+  if not data or type(data.nodes) ~= "table" then return bad("expected { rings, nodes }") end
+  while #data.nodes > 0 and #json.encode(data) > CMD_ITEM - 120 do table.remove(data.nodes) end
+  return sent_or_busy(send({ cmd = "radar", radar = { rings = data.rings, nodes = data.nodes } }))
+end)
+
+app:post("/verdict", function(req)
+  local data = body_json(req)
+  if not data or type(data.level) ~= "string" then return bad("expected a Verdict with a level") end
+  return sent_or_busy(send({ cmd = "verdict", verdict = data }))
+end)
+
+app:post("/clear", function(_req)
+  return sent_or_busy(send({ cmd = "clear" }))
+end)
+
+-- Returns where the JPEG was saved; fetch it with GET /files/captures/latest.jpg (binary-safe).
+app:post("/capture", function(_req)
+  local bytes, info = capture()
+  if not bytes then return { json = { ok = false, error = info }, status = 503 } end
+  info.ok, info.bytes, info.path = true, bytes, "/captures/latest.jpg"
+  info.at = system.millis()
+  return { json = info }
+end)
+
+app:post("/stop", function(_req)
+  pcall(thread.stop, UI_JOB, 2000)
+  return { json = { ok = true, stopped = UI_JOB } }
+end)
+
+print("[twin] serving " .. app:url() .. " ui=" .. tostring(ui_started) .. " " .. tostring(ui_info or ""))
+local ok, err = xpcall(function() app:serve_forever() end, debug.traceback)
+pcall(thread.stop, UI_JOB, 2000)
+if not ok then
+  print("[twin] " .. tostring(err))
+  error(err)
+end

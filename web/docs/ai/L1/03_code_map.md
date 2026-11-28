@@ -40,7 +40,7 @@ types/               Shared TypeScript route/component contracts
 - `chat-completions.ts`: server-side custom LLM SSE handler factory, shared by the route and contract tests.
 - `agora.ts`: default constants (`DEFAULT_AGENT_UID`).
 - `twin/format.ts`: `environmentRows`, display rows for whichever twin environment fields are present.
-- `twin/radar.ts`: `radarFraction`/`radarPoint`, rssi to distance between evenly spaced rings; the angle is for drawing only.
+- `twin/radar.ts`: `radarFraction`/`radarPoint`, reapan's rssi-to-distance formula shared with the device (contracts section 1); the angle is for drawing only.
 - `conversation.ts`: transcript normalization, spacing cleanup, timestamp normalization, visualizer state mapping.
 
 ## Validation and Tooling

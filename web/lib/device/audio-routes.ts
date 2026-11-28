@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { requireSession } from '@/lib/auth/session';
 import { deviceBase } from './client';
-import { AUDIO_ID, getAudio, putAudio } from './audio-store';
+import { AUDIO_ID, getAudioItem, putAudio } from './audio-store';
+import { type Transcode, wavToMp3 } from './transcode';
 
 const MAX_BYTES = 3 * 1024 * 1024;
 const WAV_TYPES = ['audio/wav', 'audio/x-wav', 'audio/wave'];
@@ -13,7 +14,7 @@ const json = (body: unknown, status = 200) =>
 /** The Mac's address on the shared network, which the device can reach. */
 const lanUrl = () => process.env.MOSAICO_LAN_URL?.trim().replace(/\/+$/, '') || null;
 
-export function createAudioHandlers(fetchImpl: typeof fetch = fetch) {
+export function createAudioHandlers(fetchImpl: typeof fetch = fetch, transcode: Transcode = wavToMp3) {
   /** POST /api/device/audio: a member uploads the agent's reply; the device is told to play it. */
   async function POST(request: Request) {
     const session = requireSession(request);
@@ -29,9 +30,12 @@ export function createAudioHandlers(fetchImpl: typeof fetch = fetch) {
       return json({ error: 'Not a WAV file.' }, 415);
     }
 
-    const id = putAudio(bytes);
+    // The device plays MP3 but not WAV; keep the WAV only if conversion fails.
+    const mp3 = await transcode(bytes).catch(() => null);
+    const ext = mp3 ? 'mp3' : 'wav';
+    const id = putAudio(mp3 ?? bytes, Date.now(), ext);
     const lan = lanUrl();
-    const url = lan ? `${lan}/api/device/audio/${id}.wav` : null;
+    const url = lan ? `${lan}/api/device/audio/${id}.${ext}` : null;
 
     let sent = false;
     const base = deviceBase();
@@ -53,18 +57,21 @@ export function createAudioHandlers(fetchImpl: typeof fetch = fetch) {
   }
 
   /**
-   * GET /api/device/audio/<id>.wav: readable without a session, because the
+   * GET /api/device/audio/<id>.mp3 (or .wav): readable without a session, because the
    * device fetches it and can't sign in. The 128-bit id and the 5-minute
    * expiry are what protect it.
    */
   async function GET(_request: Request, { params }: { params: Promise<{ file: string }> }) {
     const { file } = await params;
-    const id = file.endsWith('.wav') ? file.slice(0, -4) : '';
-    const bytes = AUDIO_ID.test(id) ? getAudio(id) : null;
-    if (!bytes) return json({ error: 'Not found.' }, 404);
+    const dot = file.lastIndexOf('.');
+    const id = dot > 0 ? file.slice(0, dot) : '';
+    const item = AUDIO_ID.test(id) ? getAudioItem(id) : null;
+    // The extension must match the stored format: <id>.wav does not serve an MP3.
+    if (!item || file.slice(dot + 1) !== item.ext) return json({ error: 'Not found.' }, 404);
+    const bytes = item.bytes;
     return new NextResponse(bytes as BodyInit, {
       headers: {
-        'content-type': 'audio/wav',
+        'content-type': item.ext === 'mp3' ? 'audio/mpeg' : 'audio/wav',
         'content-length': String(bytes.byteLength),
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-store',

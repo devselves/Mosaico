@@ -89,11 +89,12 @@ export function TwinPanel() {
           <span className={device.online ? 'text-foreground' : 'text-destructive'}>
             {device.online ? 'Online' : 'Offline'}
           </span>
-          {device.battery !== null && (
-            <span className="text-muted-foreground">Battery {device.battery}%</span>
+          {/* The device omits fields it can't read (contracts section 1), so test the type, not null. */}
+          {typeof device.battery === 'number' && (
+            <span className="text-muted-foreground">Battery {Math.round(device.battery)}%</span>
           )}
           <span className="text-muted-foreground">Mood {capitalize(face.mood)}</span>
-          {device.operator && (
+          {typeof device.operator === 'string' && device.operator && (
             <span className="text-muted-foreground">Held by {device.operator}</span>
           )}
           {twin.source === 'mock' && (

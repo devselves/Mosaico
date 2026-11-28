@@ -112,7 +112,8 @@ app:get("/state", function(req)
     if (e.seq or 0) > since then events[#events + 1] = e end
   end
   state.events = (#events > 0) and events or nil -- an empty Lua table would encode as {}, so omit it
-  state.device = { online = true, operator = nil, battery = nil }
+  state.device = { online = true, operator = state.operator, battery = nil }
+  state.operator = nil
   return { json = state }
 end)
 
@@ -171,6 +172,14 @@ app:post("/profile", function(req)
     return bad("expected weight_kg (20-300) and/or height_cm (80-250)")
   end
   return sent_or_busy(send({ cmd = "profile", weight_kg = tonumber(data.weight_kg), height_cm = tonumber(data.height_cm) }))
+end)
+
+-- Body { name: string | null }: the display name of the member who linked this device in the web app,
+-- shown on the screen and reported as device.operator; null unlinks. A name only, never a credential.
+app:post("/link", function(req)
+  local data = body_json(req)
+  if not data then return bad("expected { name: string or null }") end
+  return sent_or_busy(send({ cmd = "link", name = type(data.name) == "string" and data.name:sub(1, 60) or nil }))
 end)
 
 -- Body { on: boolean, label? }: show or clear the loader while the Mac works on an answer.

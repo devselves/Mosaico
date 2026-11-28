@@ -89,6 +89,15 @@ local function save_steps()
   steps_saved = steps.count
 end
 
+-- Whose device this is: the display name of the member who linked it in the web app (POST /link). Only
+-- a name for the screen; the link itself is kept by the web app, and no credential is ever stored here.
+local LINK_FILE = "/nand/mosaico/link.json"
+local operator = nil
+do
+  local saved = read_json(LINK_FILE)
+  if saved and type(saved.name) == "string" and saved.name ~= "" then operator = saved.name end
+end
+
 local screen = display.open()
 local info = screen:info()
 local touch_ok = info.touch_available == true
@@ -166,6 +175,15 @@ local function handle(msg, now)
     if storage then
       pcall(storage.mkdir, "/nand/mosaico")
       pcall(storage.write_file, PROFILE_FILE, json.encode({ weight_kg = steps.weight_kg, height_cm = steps.height_cm }))
+    end
+  elseif cmd.cmd == "link" then
+    -- Printable ASCII only (the screen font), at most 24 characters; anything else unlinks.
+    local name = type(cmd.name) == "string" and cmd.name:gsub("[^%w%s%-%.']", ""):sub(1, 24) or ""
+    name = name:gsub("^%s+", ""):gsub("%s+$", "")
+    operator = name ~= "" and name or nil
+    if storage then
+      pcall(storage.mkdir, "/nand/mosaico")
+      pcall(storage.write_file, LINK_FILE, json.encode({ name = operator or "" }))
     end
   elseif cmd.cmd == "wait" then
     -- A loader while the Mac works: a label and a turning arc, cleared by on=false, by speech, or after 90 s.
@@ -375,6 +393,9 @@ local function draw(now)
         math.floor(steps:kcal() + 0.5), tostring(st.light or "-"))
       local lw = screen:measure_text(line, { font_size = 20 })
       screen:text(math.max(8, (W - lw) // 2), math.floor(H * 0.82), line, { font_size = 20, color = "#5f8f80" })
+      local who = operator and (operator .. "'s Mosaico") or "Not linked"
+      local ww = screen:measure_text(who, { font_size = 20 })
+      screen:text(math.max(8, (W - ww) // 2), math.floor(H * 0.90), who, { font_size = 20, color = operator and "#9fd8c4" or "#5f8f80" })
     end
   end
   screen:present()
@@ -399,6 +420,7 @@ local function publish(now)
     activity = { steps = steps.count, distance_m = math.floor(steps:distance_m() + 0.5),
                  kcal = math.floor(steps:kcal() * 10 + 0.5) / 10, walking = steps.walking, estimate = true,
                  weight_kg = steps.weight_kg, height_cm = steps.height_cm, day = steps_day },
+    operator = operator,
     events = st.events,
     hw_errors = hw_errors,
     view = st.view,

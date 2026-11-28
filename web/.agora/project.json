@@ -1,0 +1,8 @@
+{
+  "projectId": "JQvxClwua",
+  "projectName": "Default Project",
+  "region": "global",
+  "template": "nextjs",
+  "scenario": "voice-agent",
+  "envPath": ".env.local"
+}

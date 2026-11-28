@@ -323,7 +323,9 @@ local ok, err = xpcall(function()
     last_tick = now
     if tick % 5 == 0 then read_slow() end
     if st.calibrating_until > 0 or tick % 5 == 2 then read_compass(now) end
-    if tick % 2 == 0 then draw(now) end
+    -- Power: redraw at 10 Hz while something happens, 4 Hz at rest (the 65 mAh battery drains fast).
+    local active = st.listening or st.speaking or (st.verdict ~= nil) or pose.state ~= "still"
+    if (active and tick % 2 == 0) or (not active and tick % 5 == 0) then draw(now) end
     if tick % 5 == 0 then publish(now) end
     tick = tick + 1
     period:wait()

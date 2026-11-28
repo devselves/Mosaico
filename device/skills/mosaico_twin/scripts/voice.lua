@@ -32,8 +32,17 @@ if key then
 end
 
 local clip_n = 0
+-- Diagnostics: /nand/mosaico/voice.json can set {"channels": 2} to record both codec channels.
+local function voice_channels()
+  local ok, txt = pcall(storage.read_file, "/nand/mosaico/voice.json")
+  if not ok or type(txt) ~= "string" then return 1 end
+  local okj, cfg = pcall(json.decode, txt)
+  return (okj and type(cfg) == "table" and cfg.channels == 2) and 2 or 1
+end
+
 local function record_clip()
-  local input, err = audio.open_input({ sample_rate = 16000, channels = 1, bits = 16 })
+  local channels = voice_channels()
+  local input, err = audio.open_input({ sample_rate = 16000, channels = channels, bits = 16 })
   if not input then
     tell_ui({ cmd = "voice_error", error = tostring(err) })
     return
@@ -42,7 +51,7 @@ local function record_clip()
   clip_n = clip_n + 1
   local path = string.format("%s/clip-%d.wav", CLIP_DIR, clip_n)
   tell_ui({ cmd = "listening", on = true })
-  local meta, rec_err = rec:record(path, { duration_ms = CLIP_MS })
+  local meta, rec_err = rec:record(path, { duration_ms = CLIP_MS, channels = channels })
   rec:close()
   input:close()
   tell_ui({ cmd = "listening", on = false })

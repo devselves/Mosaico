@@ -205,6 +205,7 @@ A checker on the Mac (device lane builds it, in `server/`) reads the owner's Sek
 }
 ```
 
+- A real report on the 5 sample texts (no personal notes) is in [examples/claimcheck-report.json](examples/claimcheck-report.json): use it as the mock for the UI. Items also carry `evidenceFound` (how many reviews the search returned) and, per evidence, `doiUrl` when there is a DOI; europepmc.org pages refuse scripts (403) but open in a browser.
 - Evidence comes from Europe PMC searches (systematic reviews, meta-analyses, guidelines first). Every citation must be one the search returned; the checker drops any other, so a model cannot invent a source.
 - Wording in the UI: "research supports", "research disagrees", "mixed evidence", "not enough evidence". Never "fake", "false" or "misinformation" about a person's note.
 - Only claim text goes to Claude and only search terms go to Europe PMC. It runs when the owner asks, or on a schedule the owner turns on; the report is the owner's alone.

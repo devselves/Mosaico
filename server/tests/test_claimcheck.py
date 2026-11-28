@@ -23,7 +23,7 @@ def fake_search(query):
 def fake_ask_factory(rating_answer):
     def ask(prompt):
         if prompt.startswith("List the checkable"):
-            return '```json\n{"claims": [{"claim": "Skipping breakfast slows metabolism", "queries": ["breakfast skipping metabolism", "breakfast energy expenditure"]}]}\n```'
+            return '```json\n{"claims": [{"claim": "Skipping breakfast slows metabolism", "concepts": [["skipping breakfast", "breakfast omission"], ["metabolic rate", "energy expenditure"]]}]}\n```'
         return json.dumps(rating_answer)
     return ask
 
@@ -78,6 +78,12 @@ def main() -> None:
     items = cc.check_text("t", {"kind": "note", "id": "z"}, ask=fake_ask_factory(
         {"rating": "mixed", "reason": "r", "sources": [1]}), search=flaky)
     assert items[0]["rating"] == "mixed" and len(items[0]["searchErrors"]) == 1
+
+    # The code, not the model, writes the search syntax.
+    concepts = cc.clean_concepts([['skipping "breakfast") OR (x', "breakfast omission"], ["body weight"], "obesity", 7])
+    assert concepts == [["skipping breakfast x", "breakfast omission"], ["body weight"], ["obesity"]], concepts
+    q = cc.build_queries([["vitamin C"], ["common cold", "colds"]])
+    assert q[0] == '(TITLE:"vitamin C") AND ("common cold" OR "colds")' and q[1] == '("vitamin C") AND ("common cold" OR "colds")', q
 
     # A model answer without JSON is an error, not a silent pass.
     try:

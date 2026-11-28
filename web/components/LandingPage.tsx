@@ -18,6 +18,7 @@ import { CommandCentrePanel } from './CommandCentrePanel';
 import { TwinPanel } from './TwinPanel';
 import { TeamPanel } from './TeamPanel';
 import { ActivityPanel } from './ActivityPanel';
+import { DietPanel } from './DietPanel';
 
 // Dynamically import the ConversationComponent with ssr disabled
 const ConversationComponent = dynamic(() => import('./ConversationComponent'), {
@@ -302,10 +303,7 @@ export default function LandingPage({ memberName }: { memberName: string }) {
           >
             <TwinPanel />
           </ErrorBoundary>
-          <CommandCentrePanel
-            title="Diet"
-            note="Your kilocalories in against kilocalories burned will show here."
-          />
+          <DietPanel />
           <ActivityPanel />
           <CommandCentrePanel
             title="Orbit"

@@ -80,9 +80,15 @@ export function mockActivities(now: Date): Activity[] {
 
 type Deps = { fetchImpl?: typeof fetch; now?: () => number };
 
-export function createActivitiesHandler({ fetchImpl = fetch, now = Date.now }: Deps = {}) {
+export type ActivitiesResult =
+  | { kind: 'ok'; activities: Activity[]; fetchedAt: number; cached: boolean; stale?: boolean }
+  | { kind: 'unlinked' }
+  | { kind: 'busy' }
+  | { kind: 'error' };
+
+/** The member's last 30 days of activities: mock, cached, or from Strava. Shared by the routes. */
+export function createActivitySource({ fetchImpl = fetch, now = Date.now }: Deps = {}) {
   const tokens = createTokenSource({ fetchImpl, now });
-  const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 
   async function fetchFromStrava(token: string, after: number): Promise<Activity[] | 'busy' | 'error'> {
     const out: Activity[] = [];
@@ -106,34 +112,49 @@ export function createActivitiesHandler({ fetchImpl = fetch, now = Date.now }: D
     return out.sort((a, b) => b.start.localeCompare(a.start));
   }
 
-  /** GET /api/strava/activities: the member's last 30 days, newest first. */
-  return async function GET(request: Request) {
-    const session = requireSession(request);
-    if (session instanceof NextResponse) return session;
+  return async function activitiesFor(member: string): Promise<ActivitiesResult> {
     const t = now();
-    if (mockMode()) return json({ linked: true, activities: mockActivities(new Date(t)), fetchedAt: new Date(t).toISOString(), cached: false });
-
-    const hit = cache.get(session.name);
-    if (hit && t - hit.fetchedAt < CACHE_MS) {
-      return json({ linked: true, activities: hit.activities, fetchedAt: new Date(hit.fetchedAt).toISOString(), cached: true });
-    }
-    const token = await tokens(session.name);
+    if (mockMode()) return { kind: 'ok', activities: mockActivities(new Date(t)), fetchedAt: t, cached: false };
+    const hit = cache.get(member);
+    if (hit && t - hit.fetchedAt < CACHE_MS) return { kind: 'ok', activities: hit.activities, fetchedAt: hit.fetchedAt, cached: true };
+    const token = await tokens(member);
     if (!token) {
-      cache.delete(session.name);
-      return json({ linked: false, activities: [] });
+      cache.delete(member);
+      return { kind: 'unlinked' };
     }
     try {
       const got = await fetchFromStrava(token, Math.floor(t / 1000) - DAYS * 86400);
       if (typeof got === 'string') {
         // Strava busy or failing: serve what we have, however old, rather than nothing.
-        if (hit) return json({ linked: true, activities: hit.activities, fetchedAt: new Date(hit.fetchedAt).toISOString(), cached: true, stale: true });
-        return json({ error: got === 'busy' ? 'Strava is busy. Try again in a few minutes.' : "Couldn't load activities from Strava." }, got === 'busy' ? 503 : 502);
+        if (hit) return { kind: 'ok', activities: hit.activities, fetchedAt: hit.fetchedAt, cached: true, stale: true };
+        return { kind: got };
       }
-      cache.set(session.name, { activities: got, fetchedAt: t });
-      return json({ linked: true, activities: got, fetchedAt: new Date(t).toISOString(), cached: false });
+      cache.set(member, { activities: got, fetchedAt: t });
+      return { kind: 'ok', activities: got, fetchedAt: t, cached: false };
     } catch {
-      return json({ error: "Couldn't reach Strava." }, 502);
+      return { kind: 'error' };
     }
   };
 }
 
+export function createActivitiesHandler(deps: Deps = {}) {
+  const activitiesFor = createActivitySource(deps);
+  const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+
+  /** GET /api/strava/activities: the member's last 30 days, newest first. */
+  return async function GET(request: Request) {
+    const session = requireSession(request);
+    if (session instanceof NextResponse) return session;
+    const r = await activitiesFor(session.name);
+    switch (r.kind) {
+      case 'ok':
+        return json({ linked: true, activities: r.activities, fetchedAt: new Date(r.fetchedAt).toISOString(), cached: r.cached, ...(r.stale ? { stale: true } : {}) });
+      case 'unlinked':
+        return json({ linked: false, activities: [] });
+      case 'busy':
+        return json({ error: 'Strava is busy. Try again in a few minutes.' }, 503);
+      default:
+        return json({ error: "Couldn't load activities from Strava." }, 502);
+    }
+  };
+}

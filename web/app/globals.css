@@ -47,6 +47,10 @@
   /* Focus ring */
   --ring: 194 100% 42%;
 
+  /* Chart series (dataviz palette slots 1-2, validated for this surface): eaten, burned. */
+  --series-1: #257de0;
+  --series-2: #f47230;
+
   /* Radius base (8px) */
   --radius: 0.5rem;
 
@@ -114,6 +118,10 @@
     --destructive-foreground: 0 0% 100%;
 
     --ring: 194 100% 50%;
+
+    /* Chart series, dark steps of the same hues (validated on the dark surface). */
+    --series-1: #338ced;
+    --series-2: #e76624;
 
     --chart-1: 194 100% 50%;
     --chart-2: 220 10% 60%;

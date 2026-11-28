@@ -1,5 +1,5 @@
--- Posture from the BMI270 (#14), estimated physically: lifted (angkat), placed (letak), moving, still,
--- and dropped. Pure logic: accelerometer in g, gyroscope in degrees per second, a millisecond clock.
+-- Posture from the BMI270 (#14), estimated physically: lifted (angkat), aimed, placed (letak), moving,
+-- still, and dropped. Pure logic: accelerometer in g, gyroscope in degrees per second, a millisecond clock.
 --
 --   local pose = Pose.new()
 --   local state, changed = pose:update(ax, ay, az, now_ms, gx, gy, gz)
@@ -21,6 +21,10 @@
 --   4. Events: lifted when the height rises past LIFT_H or the upward speed passes LIFT_V, or the device
 --      tilts past TILT_LIFT while moving; placed when it comes to rest after moving; still after that
 --      settles; dropped after free fall (|f| near 0 g for FALL_MS) followed by an impact.
+--   5. Aimed (the scan trigger): after a lift, the device is held steady (slow rotation, little
+--      acceleration, a looser test than rest, so a hand's tremor passes) for AIM_MS, and it is held up
+--      for a reason: tilted AIM_TILT from where it lay, or still AIM_H above it. Putting it back down flat
+--      is neither, so it gives placed, never aimed.
 
 local Pose = {}
 Pose.__index = Pose
@@ -41,6 +45,11 @@ Pose.IMPACT_G = 2.0       -- g: an impact this hard after free fall
 Pose.EVENT_MS = 1500      -- lifted, placed and dropped are reported this long before settling
 Pose.MAX_EPISODE_MS = 4000 -- integration stops after this long in motion (drift would dominate)
 Pose.ATTITUDE_GAIN = 2.0  -- 1/s: how fast "up" is pulled towards the measured gravity when |f| ~ 1 g
+Pose.AIM_GYRO = 6.0       -- deg/s: steady enough to aim
+Pose.AIM_LIN = 0.4        -- m/s^2: and accelerating less than this
+Pose.AIM_MS = 250         -- ms held steady (shorter than REST_MS, so aiming wins over placed)
+Pose.AIM_TILT = 20        -- degrees from the resting attitude, or
+Pose.AIM_H = 0.05         -- m above it
 
 local function len(x, y, z) return math.sqrt(x * x + y * y + z * z) end
 local function dot(a, b) return a[1] * b[1] + a[2] * b[2] + a[3] * b[3] end
@@ -160,9 +169,22 @@ function Pose:update(ax, ay, az, now, gx, gy, gz)
       self.h = self.h + self.vz * dt
     end
     self.tilt = angle_deg(self.rest_up or self.up, self.up)
+    -- Aimed: steady after a lift, and held up (tilted or raised), once per motion.
+    local lin_mag = len(self.lin[1], self.lin[2], self.lin[3])
+    if rate < Pose.AIM_GYRO and lin_mag < Pose.AIM_LIN then
+      self.steady_since = self.steady_since or now
+    else
+      self.steady_since = nil
+    end
+    local held_up = angle_deg(self.rest_up or self.up, self.up) >= Pose.AIM_TILT or self.h >= Pose.AIM_H
+    if self.lifted_once and not self.aimed_once and held_up and self.steady_since
+        and now - self.steady_since >= Pose.AIM_MS then
+      self.aimed_once = true
+      changed = self:_set("aimed", now) or changed
+    end
     local rose = self.h >= Pose.LIFT_H or self.vz >= Pose.LIFT_V
     local turned = self.tilt >= Pose.TILT_LIFT
-    if (rose or turned) and self.state ~= "lifted" and self.state ~= "dropped"
+    if (rose or turned) and self.state ~= "lifted" and self.state ~= "dropped" and self.state ~= "aimed"
         and not (self.state == "moving" and self.lifted_once) then
       self.lifted_once = true
       changed = self:_set("lifted", now) or changed
@@ -173,6 +195,8 @@ function Pose:update(ax, ay, az, now, gx, gy, gz)
       self.last_h = self.h
       self.vz = 0
       self.lifted_once = false
+      self.aimed_once = false
+      self.steady_since = nil
       self.rest_up = self.up
       changed = self:_set("placed", now) or changed
     end
@@ -180,7 +204,7 @@ function Pose:update(ax, ay, az, now, gx, gy, gz)
 
   -- Settle the short-lived events.
   if now - self.since >= Pose.EVENT_MS then
-    if self.state == "lifted" or self.state == "dropped" then
+    if self.state == "lifted" or self.state == "dropped" or self.state == "aimed" then
       changed = self:_set(self.resting and "still" or "moving", now) or changed
     elseif self.state == "placed" then
       changed = self:_set("still", now) or changed

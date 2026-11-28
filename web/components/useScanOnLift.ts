@@ -3,8 +3,9 @@
 import { useEffect, useRef } from 'react';
 import { readEvents, type VoiceCursor } from '@/lib/device/voice';
 
-// Lift a product and it's scanned (#32): while the command centre is open, a
-// `lifted` event from the device asks the server to scan. The device can't
+// Aim the device at a product and it's scanned (#32): while the command centre is
+// open, an `aimed` event (lifted, then held steady towards something) asks the
+// server to scan. A bare `lifted` fired on any bump, which made scans look random. The device can't
 // call the server itself (contract section 4).
 
 const POLL_MS = 1000;
@@ -28,8 +29,8 @@ export function useScanOnLift(scan: () => Promise<void>) {
         if (res.ok) {
           const next = readEvents(await res.json(), cursor);
           cursor = next.cursor;
-          // Several lifts between polls make one scan; one is still running, skip.
-          if (!busy && next.events.some((e) => e.type === 'lifted')) {
+          // Several aims between polls make one scan; one is still running, skip.
+          if (!busy && next.events.some((e) => e.type === 'aimed')) {
             busy = true;
             void scanRef.current().finally(() => {
               busy = false;

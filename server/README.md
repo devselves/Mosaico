@@ -8,6 +8,8 @@ The local media processor: reads images and audio on this Mac with SekerinShotto
 | `nutrition.py` | reads kcal and serving size from nutrition label text (Malay and English labels) |
 | `tests/test_nutrition.py` | parser checks, standard Python |
 | `tests/test_processor.py` | end to end: starts the service, sends a rendered label and a rendered EAN-13 barcode, checks auth and clean-up |
+| `claimcheck.py` | rates health claims in the owner's notes or in suggestions against Europe PMC reviews (contracts section 10); runs Claude through Claude Code, no API key |
+| `tests/test_claimcheck.py`, `tests/claims_samples.json` | the checker with a fake model and a fake search; 5 sample texts for a live run |
 | `obsidian_notes.py` | writes the owner's food log as linked place and food notes into an Obsidian vault (`Mosaico/`), dry run unless `--commit` |
 | `tests/test_obsidian_notes.py` | dry run, write, idempotence, the person's own text kept, nothing outside `Mosaico/` touched |
 
@@ -33,8 +35,9 @@ python3 server/tests/test_nutrition.py
 | Input | Result | Time |
 |---|---|---|
 | Rendered nutrition label (PNG) | kcal 430 per 100 g, 120 per serving, serving 28 g | about 0.4 s (1.5 s on the first call) |
+| Real can photo (Nescafé, [demo-foods.md](../docs/demo-foods.md)) | barcode `9556001047175`; 37 kcal per 100 ml, 89 per serving, consistent (read by table rows; on the full-size photo the kJ row covered an OCR misread) | under 1 s |
 | Rendered EAN-13 barcode | the 13 digits | under 1 s |
 | Device camera photo, no text | `status: empty` | 0.4 s |
 | Spoken note (macOS `say`, 3 s) | "I had nasi lemak and taterik for breakfast." | 10.6 s: the speech model loads on every request |
 
-Not tried yet: a real product photographed by the device camera. A barcode read by OCR or Vision can still be wrong, so the web app should show the product it found and let the person correct it.
+Not tried yet: a real product photographed by the device camera (the phone photos above are sharper). A barcode read by OCR or Vision can still be wrong, so the web app should show the product it found and let the person correct it.

@@ -1,5 +1,6 @@
 -- Mosaico twin, voice job (#42, #43): owns the microphone and the speaker.
--- Push to talk: the left touch key (GPIO 11) records a clip; POST /api/lua/twin/say plays a URL.
+-- Push to talk: a tap on the screen (from the UI job) or the left key pad records a clip;
+-- POST /api/lua/twin/say plays a URL.
 -- Started by twin.lua. Commands arrive on "twin_voice"; status goes to the UI job on "twin_cmd".
 
 local audio = require("audio")
@@ -102,6 +103,8 @@ local ok, err = xpcall(function()
       local decoded, cmd = pcall(json.decode, msg)
       if decoded and type(cmd) == "table" and cmd.cmd == "say" and type(cmd.url) == "string" then
         play(cmd.url, cmd.volume)
+      elseif decoded and type(cmd) == "table" and cmd.cmd == "record" then
+        want_record = true
       elseif decoded and type(cmd) == "table" and cmd.cmd == "stop" then
         stop_playback()
       end

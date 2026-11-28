@@ -12,7 +12,7 @@ local Face = require("lib.face")
 local Radar = require("lib.radar")
 local Compass = require("lib.compass")
 
-local CMD_Q, STATE_Q = "twin_cmd", "twin_state"
+local CMD_Q, STATE_Q, VOICE_Q = "twin_cmd", "twin_state", "twin_voice"
 local TICK_MS = 50                 -- 20 Hz sensors, 10 Hz drawing
 local G = 16384.0                  -- BMI270 counts per g at the board's +-2 g range
 local DPS = 65.536                 -- BMI270 counts per degree per second at +-500 dps
@@ -67,6 +67,8 @@ end
 
 local screen = display.open()
 local info = screen:info()
+local touch_ok = info.touch_available == true
+local touching = false
 local W, H = info.width, info.height
 local color = display.color
 
@@ -145,6 +147,19 @@ local function handle(msg, now)
     st.verdict, st.verdict_until = nil, 0
     leds(nil)
   end
+end
+
+-- Tap to talk: a new touch on the screen asks the voice job to record a clip (#42).
+local function read_touch(now)
+  if not touch_ok then return end
+  local ok, snap = pcall(screen.touch, screen)
+  if not ok or type(snap) ~= "table" then return end
+  local down = type(snap.points) == "table" and #snap.points > 0
+  if down and not touching and not st.listening and not st.speaking then
+    thread.sync.queue_send(VOICE_Q, json.encode({ cmd = "record" }), 0)
+    push_event("tap", now)
+  end
+  touching = down
 end
 
 -- Sensors ----------------------------------------------------------------------
@@ -303,6 +318,7 @@ local ok, err = xpcall(function()
       handle(msg, now)
     end
     read_imu(now)
+    read_touch(now)
     face:update((now - last_tick) / 1000, current_mood(now), Face.motion_from_pose(pose))
     last_tick = now
     if tick % 5 == 0 then read_slow() end

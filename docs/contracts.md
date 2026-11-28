@@ -111,6 +111,8 @@ One long-running Lua job on the ESP-Mosaico, using the firmware's `http_server` 
 | `POST /api/lua/twin/calibrate` | `{ "seconds"?: 5-60 }` | `204`; turn the device slowly through every direction for that long (default 20 s); the result is saved on the device |
 | `POST /api/lua/twin/capture` | `{ "width"?: 320-1280 }` | `{ ok, path, bytes, width, height }`, about 4.4 s at the default 1280 wide, 2.6 s at 640; then fetch the JPEG with `GET /files/captures/latest.jpg` (the Lua HTTP server cuts binary bodies, the file API does not) |
 
+**When to scan:** `lifted` fires within about 0.5 s of a pick-up (the gyroscope sees the rotation), but a tap on the device or the table gives `lifted` then `placed` within about 0.4 s. Capture on `moving`, or on a `lifted` that is not followed by `placed` within 700 ms. Measured on the board: a pick-up reads 36 to 260 °/s, rest 0.1 to 0.3 °/s.
+
 `503` with `{ ok: false, error }` means the UI job or the camera is not available. The device has no HTTP client, so it never calls the web app; the web app polls `state` (keeping the last `seq` it saw) and acts on its `events`. The device's own web UI has no login, so no secret, token or member code is ever sent to it. Verified behaviour and gotchas: [device.md](device.md#verified-on-our-unit-2026-11-28).
 
 ## 5. Sign-in with devself-team

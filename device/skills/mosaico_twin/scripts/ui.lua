@@ -15,6 +15,7 @@ local Compass = require("lib.compass")
 local CMD_Q, STATE_Q = "twin_cmd", "twin_state"
 local TICK_MS = 50                 -- 20 Hz sensors, 10 Hz drawing
 local G = 16384.0                  -- BMI270 counts per g at the board's +-2 g range
+local DPS = 65.536                 -- BMI270 counts per degree per second at +-500 dps
 local LDR_ZERO = 2196
 local PIR_GPIO, LDR_GPIO, LED_GPIO, LED_COUNT = 5, 46, 38, 6
 local RESULT_MS = 30000
@@ -135,14 +136,22 @@ local function handle(msg, now)
 end
 
 -- Sensors ----------------------------------------------------------------------
+local STARTED = system.millis()
+local WARMUP_MS = 2000  -- the first readings after start can look like a lift; report nothing until then
+
 local function read_imu(now)
   if not imu then return end
   local sample = try(imu.read, imu)
   if not sample or not sample.accel then return end
   local ax, ay, az = sample.accel.x / G, sample.accel.y / G, sample.accel.z / G
   st.accel = { x = ax, y = ay, z = az }
-  local state, changed = pose:update(ax, ay, az, now)
-  if changed then
+  local gx, gy, gz
+  if sample.gyro then
+    gx, gy, gz = sample.gyro.x / DPS, sample.gyro.y / DPS, sample.gyro.z / DPS
+    st.gyro = math.floor(math.sqrt(gx * gx + gy * gy + gz * gz) * 10 + 0.5) / 10
+  end
+  local state, changed = pose:update(ax, ay, az, now, gx, gy, gz)
+  if changed and now - STARTED > WARMUP_MS then
     push_event(state, now)
     if state == "lifted" then st.focus_until = now + FOCUS_MS end
   end
@@ -247,6 +256,7 @@ local function publish(now)
       motion = st.motion ~= nil and { detected = st.motion } or nil,
       light = st.light ~= nil and { percent = st.light, raw = st.light_raw } or nil,
       heading = st.heading,
+      gyro_dps = st.gyro,
     },
     compass = mag and { calibration = calibration } or nil,
     events = st.events,

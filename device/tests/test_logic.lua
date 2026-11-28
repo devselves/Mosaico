@@ -56,6 +56,41 @@ do
 
   local settle = t
   feed(5000, function(tt) return 0.0, 0.0, 1.0 + 0.004 * math.sin(tt / 30) end)
+  check(p.state == "still", "settled again")
+
+  -- A gentle pick-up: the magnitude stays within 0.02 g of 1 g, but the device rotates at 20-40 deg/s.
+  local p2 = Pose.new()
+  local t2 = 0
+  local function feed2(ms, fx)
+    local stop = t2 + ms
+    while t2 < stop do
+      local ax, ay, az, gx, gy, gz = fx(t2)
+      p2:update(ax, ay, az, t2, gx, gy, gz)
+      t2 = t2 + 20
+    end
+  end
+  feed2(2000, function(_) return 0.0, 0.0, 1.0, 0.3, -0.2, 0.1 end)
+  check(p2.state == "still", "gyro noise at rest stays still")
+  local gentle = t2
+  local lifted_at
+  local stop = t2 + 600
+  while t2 < stop do
+    local s = p2:update(0.0, 0.01, 1.015, t2, 25.0, 10.0, 3.0)
+    if s == "lifted" and not lifted_at then lifted_at = t2 end
+    t2 = t2 + 20
+  end
+  check(lifted_at and lifted_at - gentle <= 500, "a gentle pick-up (gyro only) reads lifted within 500 ms")
+
+  -- A slow tilt with no gyro data: the gravity direction moves 10 degrees.
+  local p3 = Pose.new()
+  local t3 = 0
+  for _ = 1, 100 do p3:update(0.0, 0.0, 1.0, t3); t3 = t3 + 20 end
+  local seen_lift = false
+  for _ = 1, 20 do
+    if p3:update(0.17, 0.0, 0.985, t3) == "lifted" then seen_lift = true end
+    t3 = t3 + 20
+  end
+  check(seen_lift, "a 10 degree tilt counts as picked up (then settles as placed if held perfectly still)")
   local flips = 0
   for i = 2, #log do
     if log[i].t >= settle + 1600 and log[i].s ~= log[i - 1].s then flips = flips + 1 end

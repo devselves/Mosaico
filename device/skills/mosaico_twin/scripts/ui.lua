@@ -89,9 +89,11 @@ local st = {
   calibrating_until = 0,
 }
 
-local function push_event(kind, now)
+local function push_event(kind, now, extra)
   st.seq = st.seq + 1
-  table.insert(st.events, { seq = st.seq, type = kind, at = now })
+  local ev = { seq = st.seq, type = kind, at = now }
+  for k, v in pairs(extra or {}) do ev[k] = v end
+  table.insert(st.events, ev)
   while #st.events > MAX_EVENTS do table.remove(st.events, 1) end
 end
 
@@ -129,6 +131,14 @@ local function handle(msg, now)
     pcall(mag.calibration_reset, mag)
     st.calibrating_until = now + math.max(5, math.min(60, tonumber(cmd.seconds) or 20)) * 1000
     calibration = "collecting"
+  elseif cmd.cmd == "listening" then
+    st.listening = cmd.on == true
+  elseif cmd.cmd == "speaking" then
+    st.speaking = cmd.on == true
+  elseif cmd.cmd == "voice" and type(cmd.path) == "string" then
+    push_event("voice", now, { path = cmd.path, duration_ms = cmd.duration_ms })
+  elseif cmd.cmd == "voice_error" then
+    st.voice_error = tostring(cmd.error)
   elseif cmd.cmd == "clear" then
     st.verdict, st.verdict_until = nil, 0
     leds(nil)
@@ -202,6 +212,8 @@ end
 
 -- Drawing ----------------------------------------------------------------------
 local function current_mood(now)
+  if st.listening then return "focus" end
+  if st.speaking then return "busy" end
   if st.verdict and now < st.verdict_until then
     return LEVEL_MOOD[st.verdict.level] or st.mood
   end
@@ -263,6 +275,7 @@ local function publish(now)
     hw_errors = hw_errors,
     view = st.view,
     showing_result = st.verdict ~= nil,
+    voice = { listening = st.listening == true, speaking = st.speaking == true, error = st.voice_error },
     uptime = system.uptime(),
   })
   local sent = thread.sync.queue_send(STATE_Q, out, 0)

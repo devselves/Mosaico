@@ -5,6 +5,7 @@ import Image from 'next/image';
 import type { TwinState, VerdictLevel } from '@/lib/twin/types';
 import { environmentRows, foodRows } from '@/lib/twin/format';
 import { CommandCentrePanel } from './CommandCentrePanel';
+import { TwinRadar } from './TwinRadar';
 
 const POLL_MS = 2000;
 // A hung request would otherwise hold back every later poll and never show as stale.
@@ -73,7 +74,10 @@ export function TwinPanel() {
   const { device, face, environment, radar, verdict } = twin;
   const env = environmentRows(environment);
   const food = foodRows(verdict?.food);
-  const allNodes = [...(radar?.nodes ?? [])].sort((a, b) => b.rssi - a.rssi);
+  // A node without a usable rssi can be neither placed nor ranked, so it is left out of both views.
+  const allNodes = (radar?.nodes ?? [])
+    .filter((n) => Number.isFinite(n.rssi))
+    .sort((a, b) => b.rssi - a.rssi);
   const nodes = allNodes.slice(0, MAX_NODES);
 
   return (
@@ -119,12 +123,18 @@ export function TwinPanel() {
           <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             Nearby
           </h3>
+          {nodes.length > 0 && (
+            <TwinRadar rings={radar?.rings} nodes={allNodes} labelled={nodes.length} />
+          )}
           {nodes.length === 0 ? (
             <p className="text-muted-foreground">No devices nearby.</p>
           ) : (
-            <ul className="flex flex-col gap-1">
-              {nodes.map((n) => (
-                <li key={n.id} className="flex items-center gap-2">
+            <ol className="flex flex-col gap-1">
+              {nodes.map((n, i) => (
+                <li key={`${i}-${n.id}`} className="flex items-center gap-2">
+                  <span className="w-4 shrink-0 text-right tabular-nums text-muted-foreground">
+                    {i + 1}
+                  </span>
                   <span className="min-w-0 flex-1 truncate">{n.name ?? n.id}</span>
                   {n.owned && <span className="text-xs text-muted-foreground">yours</span>}
                   {n.isNew && <span className="text-xs text-primary">new</span>}
@@ -136,7 +146,7 @@ export function TwinPanel() {
                   +{allNodes.length - nodes.length} more
                 </li>
               )}
-            </ul>
+            </ol>
           )}
         </div>
 

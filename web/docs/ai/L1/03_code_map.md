@@ -28,6 +28,7 @@ types/               Shared TypeScript route/component contracts
 - `LandingPage.tsx`: Mosaico command-centre shell (header, voice area, Twin/Diet/Activity/Orbit panels), token/invite/RTM bootstrap, conversation mount/unmount.
 - `CommandCentrePanel.tsx`: titled panel frame (optional note, children); Diet, Activity and Orbit still use it empty.
 - `TwinPanel.tsx`: polls `GET /api/twin` every 2 s (no overlapping polls, stops on unmount), renders the twin state, keeps the last state with a stale notice when a poll fails.
+- `TwinRadar.tsx`: decorative SVG radar (the Nearby list is the text version); numbered like the list, owned nodes marked, new nodes flare (no motion under reduced motion).
 - `ConversationComponent.tsx`: RTC join, mic publish, toolkit init, transcript/metrics/issues state.
 - `QuickstartConversationLayout.tsx`: in-call framing and slots.
 - `QuickstartTranscriptPanel.tsx`: live transcript panel.
@@ -39,6 +40,7 @@ types/               Shared TypeScript route/component contracts
 - `chat-completions.ts`: server-side custom LLM SSE handler factory, shared by the route and contract tests.
 - `agora.ts`: default constants (`DEFAULT_AGENT_UID`).
 - `twin/format.ts`: `environmentRows`, display rows for whichever twin environment fields are present.
+- `twin/radar.ts`: `radarFraction`/`radarPoint`, reapan's rssi-to-distance formula shared with the device (contracts section 1); the angle is for drawing only.
 - `conversation.ts`: transcript normalization, spacing cleanup, timestamp normalization, visualizer state mapping.
 
 ## Validation and Tooling

@@ -541,7 +541,42 @@ async function verifyTwinRouteAndEnvironmentRows() {
   );
 }
 
+async function verifyRadarPlacement() {
+  const { radarFraction, radarPoint, radarRingFractions } = await import('../lib/twin/radar');
+  const { mockTwinState } = await import('../lib/twin/mock');
+  const { rings, nodes } = mockTwinState().radar;
+  const ringAt = radarRingFractions(rings);
+  const band = (rssi: number) => ringAt.findIndex((f) => radarFraction(rssi) <= f);
+
+  // reapan's formula, shared with the device and panvim (contracts section 1).
+  const close = (a: number, b: number) => Math.abs(a - b) < 1e-9;
+  assert(
+    close(ringAt[0], 20 / 70) && close(ringAt[1], 40 / 70) && close(ringAt[2], 60 / 70),
+    'rings -50/-70/-90 should sit at 0.29, 0.57 and 0.86 of the radius',
+  );
+  // Inside -50 is band 0, -50..-70 band 1, -70..-90 band 2.
+  const expected: Record<string, number> = { n1: 0, n2: 1, n3: 2, n4: 2 };
+  for (const node of nodes) {
+    assert(
+      band(node.rssi) === expected[node.id],
+      `radar node ${node.id} (${node.rssi} dBm) should sit in band ${expected[node.id]}`,
+    );
+  }
+  assert(radarFraction(-120) === 1, 'weaker than -100 dBm should clamp to the edge');
+  assert(radarFraction(-10) === 0.06, 'a very strong node should stop at 0.06, off the centre dot');
+  assert(radarFraction(Number.NaN) === 1, 'a missing rssi should sit on the edge');
+  assert(
+    JSON.stringify(radarRingFractions([])) === JSON.stringify(ringAt),
+    'empty rings should fall back to -50/-70/-90',
+  );
+  const up = radarPoint(-70, 0);
+  const right = radarPoint(-70, 90);
+  assert(Math.abs(up.x) < 1e-9 && up.y < 0, 'angle 0 should draw straight up');
+  assert(right.x > 0 && Math.abs(right.y) < 1e-9, 'angle 90 should draw to the right (clockwise)');
+}
+
 async function main() {
+  await verifyRadarPlacement();
   await verifyHealthRoute();
   await verifyTwinRouteAndEnvironmentRows();
   await verifyGenerateAgoraTokenRoute();

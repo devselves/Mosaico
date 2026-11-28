@@ -150,6 +150,32 @@ do
   check(first(log, "dropped"), "free fall then impact reads dropped")
 end
 
+-- Steps: 60 s of walking at 1.8 steps a second (0.25 g swing), sampled at 20 Hz like the device.
+do
+  local Steps = require("steps")
+  local s = Steps.new({ weight_kg = 70, height_cm = 170 })
+  local t = 0
+  for _ = 1, 40 do s:update(1.0 + noise(0.003), t); t = t + 50 end
+  check(s.count == 0, "at rest: no steps")
+  for _ = 1, 1200 do
+    s:update(1.0 + 0.25 * math.sin(2 * math.pi * 1.8 * t / 1000) + noise(0.02), t); t = t + 50
+  end
+  check(math.abs(s.count - 108) <= 5, "60 s at 1.8 Hz is about 108 steps, got " .. s.count)
+  check(math.abs(s:distance_m() - 76) < 6, "about 76 m, got " .. string.format("%.0f", s:distance_m()))
+  check(math.abs(s:kcal() - 2.8) < 0.4, "about 2.8 kcal, got " .. string.format("%.2f", s:kcal()))
+  -- A shake, a tap and a put-down are not walking.
+  local s2 = Steps.new()
+  t = 0
+  for _ = 1, 40 do s2:update(1.0, t); t = t + 50 end
+  for i = 1, 4 do s2:update(i % 2 == 0 and 1.6 or 0.5, t); t = t + 50 end
+  for _ = 1, 100 do s2:update(1.0 + noise(0.003), t); t = t + 50 end
+  check(s2.count == 0, "a shake is not steps, got " .. s2.count)
+  -- A heavier person burns more for the same steps.
+  local light, heavy = Steps.new({ weight_kg = 50 }), Steps.new({ weight_kg = 100 })
+  light.count, heavy.count = 1000, 1000
+  check(math.abs(heavy:kcal() / light:kcal() - 2) < 1e-9, "kcal scales with weight")
+end
+
 -- Fake screen ------------------------------------------------------------------
 local function fake_screen()
   local calls = {}

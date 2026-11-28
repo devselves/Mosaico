@@ -83,6 +83,7 @@ This quickstart is the base of Mosaico, a diet and health companion (see `../pla
 - `lib/twin/format.ts`: `environmentRows`, which turns whatever environment fields are present into display rows and skips missing or partial ones.
 - `components/TwinPanel.tsx`: polls `GET /api/twin` every 2 s and renders device status, environment, nearby devices and the last verdict; keeps the last state when a poll fails.
 - `lib/twin/radar.ts` + `components/TwinRadar.tsx`: the radar in the Twin panel. Nodes and rings are placed by reapan's formula, shared with the device and panvim (`radarFraction`: clamp((−30 − rssi) / 70, 0.06, 1), contracts section 1); the angle is 0 at the top, clockwise, for drawing only, with no compass marks.
+- `lib/twin/face.ts` + `components/TwinFace.tsx`: the PandAI face, a canvas port of the device's `device/skills/mosaico_twin/scripts/lib/face.lua`. Keep `FACE_MOODS` in step with that file. The mood comes from `twin.face.mood`, and changes ease over 400 ms.
 - New env vars (`MOSAICO_MOCK`, `DEVICE_BASE_URL`, `DEVSELF_URL`, `ANTHROPIC_API_KEY`) are server-side only and are listed in `env.local.example`.
 
 ## Patterns

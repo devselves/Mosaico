@@ -6,6 +6,7 @@ import type { TwinState, VerdictLevel } from '@/lib/twin/types';
 import { environmentRows, foodRows } from '@/lib/twin/format';
 import { CommandCentrePanel } from './CommandCentrePanel';
 import { TwinRadar } from './TwinRadar';
+import { TwinFace } from './TwinFace';
 
 const POLL_MS = 2000;
 // A hung request would otherwise hold back every later poll and never show as stale.
@@ -83,6 +84,7 @@ export function TwinPanel() {
   return (
     <CommandCentrePanel title="Twin">
       <div className="flex flex-col gap-4 text-sm">
+        <TwinFace mood={face?.mood ?? 'calm'} />
         {stale && (
           <p role="status" className="text-xs text-destructive">
             Couldn&apos;t reach the twin. Showing the update from {time(twin.updatedAt)}.

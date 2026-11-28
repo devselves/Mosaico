@@ -33,7 +33,7 @@ async function main() {
 
   const asked: { prompt: string; system: string }[] = [];
   const model: { next?: string } = {}; // what the fake model answers next; plain text by default
-  const seen = { scans: 0 };
+  const seen = { scans: 0, busy: 0 };
   const scanCount = (): number => seen.scans; // a call, so the checks below are not narrowed away
   const fakeFetch = (async (url: string, init?: RequestInit) => {
     if (String(url) === 'http://processor.test/v1/ask') {
@@ -44,11 +44,15 @@ async function main() {
     throw new Error(`unexpected fetch ${url}`);
   }) as typeof fetch;
   const fakeScan = async (request: Request) => {
+    if (seen.busy > 0) {
+      seen.busy -= 1;
+      return NextResponse.json({ error: 'A scan is already running. Try again in a moment.' }, { status: 409 });
+    }
     seen.scans += 1;
     assert((request.headers.get('cookie') ?? '').includes(sessionId), 'the scan runs as the member');
     return NextResponse.json({ verdict: { summary: '100PLUS Original: 65 kcal per serving.', signals: ['65 kcal per serving'], food: { name: '100PLUS' } }, entry: {} });
   };
-  const POST = createAgentLlmHandler({ fetchImpl: fakeFetch, scan: fakeScan });
+  const POST = createAgentLlmHandler({ fetchImpl: fakeFetch, scan: fakeScan, wait: async () => undefined });
   const post = (bearer: string | null, messages: unknown) =>
     POST(
       new Request('http://localhost/api/agent/llm/chat/completions', {
@@ -114,6 +118,17 @@ async function main() {
   assert(scanCount() === 2 && todays().length === before, 'the scan logged it, so the model does not log it again');
   await say('{"say":"Hello!","actions":[{"type":"set_budget","dailyKcal":1000}]}', []);
   assert(getBudget('Aina Test') === 1800, 'nothing changes on a turn where they said nothing');
+
+  // Aiming the device scans by itself, so a voice scan may find one running, or just finished.
+  seen.busy = 2;
+  model.next = 'It is a 100PLUS.';
+  await post(key, [{ role: 'user', content: 'can you see this drink' }]).then((r) => r.text());
+  assert(scanCount() === 3 && seen.busy === 0, 'a busy scanner is waited for, not reported as a broken camera');
+  const { createScanHandler } = await import('../lib/scan/pipeline');
+  await createScanHandler()(new Request('http://localhost/api/scan', { method: 'POST', headers: { cookie: `mosaico_session=${sessionId}` } }));
+  await post(key, [{ role: 'user', content: 'what is this one' }]).then((r) => r.text());
+  assert(scanCount() === 3, 'a scan from a moment ago is used instead of scanning again');
+  assert(asked[asked.length - 1].prompt.includes('Chocolate malt drink 3-in-1') && asked[asked.length - 1].prompt.includes('do not log it again'), 'the earlier scan reaches the model, as already logged');
 
   console.log('Agent checks passed');
   process.exit(0);

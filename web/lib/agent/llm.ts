@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { SESSION_COOKIE } from '@/lib/auth/session';
 import { createActivitySource } from '@/lib/strava/activities';
-import { createScanHandler } from '@/lib/scan/pipeline';
+import { createScanHandler, lastScan } from '@/lib/scan/pipeline';
+import type { Verdict } from '@/lib/twin/types';
 import { parseReply, settle } from './actions';
 import { buildMemberContext } from './context';
 import { callFor, claimTurn } from './store';
@@ -17,6 +18,12 @@ import { callFor, claimTurn } from './store';
 
 const ASK_TIMEOUT_MS = 60_000;
 const MAX_TURNS = 8;
+// Aiming the device at something already scans it (the open command centre does
+// that), so by the time they ask "what is this?" a scan is running or just done.
+// That result is used rather than scanning, and logging, the same thing twice.
+const RECENT_SCAN_MS = 20_000;
+const BUSY_RETRIES = 6;
+const BUSY_WAIT_MS = 1500;
 
 export const SYSTEM = `You are Mosaico, a friendly diet and health companion speaking aloud in a voice call. The person carries a small Mosaico device with a camera.
 
@@ -66,26 +73,49 @@ export function buildPrompt(context: string, messages: Message[], camera: string
   return parts.join('\n\n');
 }
 
-type Deps = { fetchImpl?: typeof fetch; scan?: (request: Request) => Promise<Response>; now?: () => Date };
+type Deps = { fetchImpl?: typeof fetch; scan?: (request: Request) => Promise<Response>; now?: () => Date; wait?: (ms: number) => Promise<void> };
 
-export function createAgentLlmHandler({ fetchImpl = fetch, scan, now = () => new Date() }: Deps = {}) {
+export function createAgentLlmHandler({
+  fetchImpl = fetch,
+  scan,
+  now = () => new Date(),
+  wait = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+}: Deps = {}) {
   const runScan = scan ?? createScanHandler({ fetchImpl });
   const activitiesFor = createActivitySource({ fetchImpl });
 
+  const inWords = (v: { summary?: string; signals?: string[] }, logged: boolean) =>
+    `${v.summary} ${(v.signals ?? []).join('; ')}. ${logged ? 'It was already added to their food log by this scan: do not log it again.' : 'It was not logged.'}`;
+
+  /** A scan of theirs from the last few seconds that read some food, if any. */
+  function recentScan(member: string): Verdict | null {
+    const v = lastScan(member);
+    return v?.food && now().getTime() - Date.parse(v.capturedAt) < RECENT_SCAN_MS ? v : null;
+  }
+
   /** Use the device camera through the scan pipeline, as the member; returns what it read, in words. */
-  async function lookThroughCamera(sessionId: string): Promise<string> {
+  async function lookThroughCamera(member: string, sessionId: string): Promise<string> {
     try {
-      const res = await runScan(
-        new Request('http://localhost/api/scan', {
-          method: 'POST',
-          headers: { cookie: `${SESSION_COOKIE}=${sessionId}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ photo: true }), // they asked, so unpackaged food may be estimated from the photo
-        }),
-      );
-      const body = (await res.json()) as { verdict?: { summary?: string; signals?: string[]; food?: unknown }; entry?: unknown; error?: string };
-      if (!res.ok || !body.verdict) return `The camera could not be used: ${body.error ?? 'unknown problem'}`;
-      if (!body.verdict.food) return 'The camera took a photo but found no barcode, no nutrition label and no food it could recognise. Ask them to hold it closer and steady.';
-      return `${body.verdict.summary} ${(body.verdict.signals ?? []).join('; ')}. ${body.entry ? 'It was already added to their food log by this scan: do not log it again.' : 'It was not logged.'}`;
+      for (let attempt = 0; ; attempt++) {
+        const recent = recentScan(member);
+        if (recent) return inWords(recent, !recent.signals.some((s) => s.startsWith('not logged')));
+        const res = await runScan(
+          new Request('http://localhost/api/scan', {
+            method: 'POST',
+            headers: { cookie: `${SESSION_COOKIE}=${sessionId}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ photo: true }), // they asked, so unpackaged food may be estimated from the photo
+          }),
+        );
+        // Another scan is running or has just finished: wait for it, then use its result or scan again.
+        if (res.status === 409 && attempt < BUSY_RETRIES) {
+          await wait(BUSY_WAIT_MS);
+          continue;
+        }
+        const body = (await res.json()) as { verdict?: { summary?: string; signals?: string[]; food?: unknown }; entry?: unknown; error?: string };
+        if (!res.ok || !body.verdict) return `The camera could not be used: ${body.error ?? 'unknown problem'}`;
+        if (!body.verdict.food) return 'The camera took a photo but found no barcode, no nutrition label and no food it could recognise. Ask them to hold it closer and steady.';
+        return inWords(body.verdict, Boolean(body.entry));
+      }
     } catch {
       return 'The camera could not be reached.';
     }
@@ -129,7 +159,7 @@ export function createAgentLlmHandler({ fetchImpl = fetch, scan, now = () => new
           if (look) {
             // Spoken at once, so the person hears something while the photo is taken and read.
             controller.enqueue(chunk({ content: 'Let me take a look. ' }));
-            camera = await lookThroughCamera(call.sessionId);
+            camera = await lookThroughCamera(call.member, call.sessionId);
           }
           const context = buildMemberContext(call.member, now(), await activitiesFor(call.member));
           const res = await fetchImpl(`${processor}/v1/ask`, {
@@ -143,8 +173,10 @@ export function createAgentLlmHandler({ fetchImpl = fetch, scan, now = () => new
           if (res.ok && typeof data.text === 'string' && data.text.trim()) {
             const reply = parseReply(data.text);
             // Changes are made only for something they just said, once per turn, and never on top of a scan that logged.
+            // A turn is told apart by what was said and what came before it, since Agora may cap the history it sends.
             const userTurns = messages.filter((m) => m.role === 'user').length;
-            const mayAct = Boolean(said.trim()) && claimTurn(key, `${userTurns}:${said}`);
+            const before = textOf([...messages].reverse().find((m) => m.role === 'assistant')?.content);
+            const mayAct = Boolean(said.trim()) && claimTurn(key, `${userTurns}:${before}:${said}`);
             const scanLogged = camera?.includes('already added to their food log') ?? false;
             const actions = mayAct ? reply.actions.filter((a) => !(scanLogged && a.type === 'log_food')) : [];
             answer = settle(call.member, { say: reply.say, actions }, now()).say || 'Sorry, I could not think of an answer just now.';

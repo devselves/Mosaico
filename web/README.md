@@ -164,12 +164,16 @@ NEXT_ELEVENLABS_VOICE_ID=...
 - `app/api/invite-agent/route.ts` — starts the agent session and configures the pipeline
 - `app/api/stop-conversation/route.ts` — stops the agent session
 - `app/api/health/route.ts` — health check for monitors: `200` when Agora env is set, `503` otherwise
-- `components/LandingPage.tsx` — entry point: token fetch, RTM login, conversation lifecycle
+- `components/LandingPage.tsx` — entry point: Mosaico command-centre shell, token fetch, RTM login, conversation lifecycle
 - `components/ConversationComponent.tsx` — RTC client, transcript state, `AGENT_METRICS`, mic release
 - `components/QuickstartConversationLayout.tsx` — in-call header, transcript rail, controls dock
 - `components/QuickstartPipelineMetrics.tsx` — per-stage latency chips in the header
 - `components/QuickstartTranscriptPanel.tsx` — live transcript rail
-- `components/QuickstartPreCallCard.tsx` — pre-call hero card
+- `components/QuickstartPreCallCard.tsx` — pre-call card (Talk to Mosaico)
+- `components/CommandCentrePanel.tsx` — titled panel frame used by the command centre (Diet, Activity and Orbit are still empty)
+- `components/TwinPanel.tsx` — Twin panel: polls `GET /api/twin` every 2 s
+- `components/TwinRadar.tsx` — radar in the Twin panel (the device's rings, -50/-70/-90 dBm by default; numbered nodes)
+- `components/TwinFace.tsx` — PandAI face in the Twin panel (five moods, same as the device)
 - `lib/chat-completions.ts` — server-side custom LLM SSE handler used by the chat completions route
 - `lib/conversation.ts` — transcript normalization and visualizer state mapping
 - `AGENTS.md` — primary agent-facing guide

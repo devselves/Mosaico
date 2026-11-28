@@ -1,0 +1,225 @@
+{
+  "checkedAt": "2026-11-28T05:15:41Z",
+  "items": [
+    {
+      "source": {
+        "kind": "note",
+        "id": "sample-breakfast"
+      },
+      "claim": "Skipping breakfast makes you gain weight.",
+      "rating": "mixed",
+      "reason": "Observational studies in reviews link skipping breakfast to obesity and weight gain, especially in children, but the one review of controlled trials found that skipping breakfast actually lowered body weight slightly.",
+      "evidence": [
+        {
+          "title": "Skipping breakfast and its wide-ranging health consequences: A systematic review from multiple metabolic disruptions to socioeconomic factors.",
+          "year": 2025,
+          "pmid": "40845418",
+          "doi": "10.1016/j.nutres.2025.07.006",
+          "url": "https://europepmc.org/article/MED/40845418",
+          "doiUrl": "https://doi.org/10.1016/j.nutres.2025.07.006",
+          "type": "systematic-review"
+        },
+        {
+          "title": "Effect of skipping breakfast on cardiovascular risk factors: a grade-assessed systematic review and meta-analysis of randomized controlled trials and prospective cohort studies.",
+          "year": 2023,
+          "pmid": "38089630",
+          "doi": "10.3389/fendo.2023.1256899",
+          "url": "https://europepmc.org/article/MED/38089630",
+          "doiUrl": "https://doi.org/10.3389/fendo.2023.1256899",
+          "type": "systematic-review"
+        },
+        {
+          "title": "A Systematic Review of the Association of Skipping Breakfast with Weight and Cardiometabolic Risk Factors in Children and Adolescents. What Should We Better Investigate in the Future?",
+          "year": 2019,
+          "pmid": "30781797",
+          "doi": "10.3390/nu11020387",
+          "url": "https://europepmc.org/article/MED/30781797",
+          "doiUrl": "https://doi.org/10.3390/nu11020387",
+          "type": "systematic-review"
+        }
+      ],
+      "evidenceFound": 6
+    },
+    {
+      "source": {
+        "kind": "note",
+        "id": "sample-breakfast"
+      },
+      "claim": "Skipping breakfast slows your metabolism.",
+      "rating": "insufficient",
+      "reason": "None of the sources measured whether skipping breakfast changes how fast the body burns energy; they look at weight, cholesterol, and other health markers instead.",
+      "evidence": [
+        {
+          "title": "Effect of skipping breakfast on cardiovascular risk factors: a grade-assessed systematic review and meta-analysis of randomized controlled trials and prospective cohort studies.",
+          "year": 2023,
+          "pmid": "38089630",
+          "doi": "10.3389/fendo.2023.1256899",
+          "url": "https://europepmc.org/article/MED/38089630",
+          "doiUrl": "https://doi.org/10.3389/fendo.2023.1256899",
+          "type": "systematic-review"
+        }
+      ],
+      "evidenceFound": 5
+    },
+    {
+      "source": {
+        "kind": "note",
+        "id": "sample-sugary-drinks"
+      },
+      "claim": "Drinking sugar-sweetened beverages is linked to weight gain.",
+      "rating": "supported",
+      "reason": "The reviews say sugar-sweetened drinks are associated with weight gain, and swapping them for zero-calorie drinks led to lower body weight over time.",
+      "evidence": [
+        {
+          "title": "Substitution of sugar-sweetened beverages with non-caloric alternatives and weight change: A systematic review of randomized trials and meta-analysis.",
+          "year": 2024,
+          "pmid": "37880814",
+          "doi": "10.1111/obr.13652",
+          "url": "https://europepmc.org/article/MED/37880814",
+          "doiUrl": "https://doi.org/10.1111/obr.13652",
+          "type": "systematic-review"
+        },
+        {
+          "title": "Impact of policies restricting advertising, promotion, and sponsorship of sugar-sweetened beverages: A systematic review.",
+          "year": 2025,
+          "pmid": "40498930",
+          "doi": "10.17843/rpmesp.2025.421.14023",
+          "url": "https://europepmc.org/article/MED/40498930",
+          "doiUrl": "https://doi.org/10.17843/rpmesp.2025.421.14023",
+          "type": "systematic-review"
+        },
+        {
+          "title": "The oral und systemic health risks of sugar consumption: an umbrella review.",
+          "year": 2026,
+          "pmid": "42814269",
+          "doi": "10.1007/s00784-026-07191-1",
+          "url": "https://europepmc.org/article/MED/42814269",
+          "doiUrl": "https://doi.org/10.1007/s00784-026-07191-1",
+          "type": "systematic-review"
+        }
+      ],
+      "evidenceFound": 6
+    },
+    {
+      "source": {
+        "kind": "note",
+        "id": "sample-sugary-drinks"
+      },
+      "claim": "Drinking sugar-sweetened beverages is linked to a higher risk of type 2 diabetes.",
+      "rating": "supported",
+      "reason": "A large review of many studies found convincing evidence that drinking more sugar-sweetened beverages goes along with a higher chance of type 2 diabetes, and other reviews also list type 2 diabetes among the risks of sugary drinks and sugar.",
+      "evidence": [
+        {
+          "title": "Sugar-Sweetened Beverages and Adverse Human Health Outcomes: An Umbrella Review of Meta-Analyses of Observational Studies.",
+          "year": 2024,
+          "pmid": "39207876",
+          "doi": "10.1146/annurev-nutr-062322-020650",
+          "url": "https://europepmc.org/article/MED/39207876",
+          "doiUrl": "https://doi.org/10.1146/annurev-nutr-062322-020650",
+          "type": "systematic-review"
+        },
+        {
+          "title": "The oral und systemic health risks of sugar consumption: an umbrella review.",
+          "year": 2026,
+          "pmid": "42814269",
+          "doi": "10.1007/s00784-026-07191-1",
+          "url": "https://europepmc.org/article/MED/42814269",
+          "doiUrl": "https://doi.org/10.1007/s00784-026-07191-1",
+          "type": "systematic-review"
+        },
+        {
+          "title": "Effectiveness of school-based approaches for reduction of sugar and sugar-sweetened beverages in children: a systematic review and meta-analysis.",
+          "year": 2025,
+          "pmid": "39910218",
+          "doi": "10.1038/s41432-024-01103-6",
+          "url": "https://europepmc.org/article/MED/39910218",
+          "doiUrl": "https://doi.org/10.1038/s41432-024-01103-6",
+          "type": "systematic-review"
+        }
+      ],
+      "evidenceFound": 6
+    },
+    {
+      "source": {
+        "kind": "note",
+        "id": "sample-vitamin-c"
+      },
+      "claim": "Taking large daily doses of vitamin C prevents people from catching colds.",
+      "rating": "mixed",
+      "reason": "The only source that looks at colds found fewer colds with vitamin C in small, short trials of soldiers, students in crowded housing and marathon runners under heavy physical strain, so it does not show that large doses prevent colds in people in general.",
+      "evidence": [
+        {
+          "title": "Vitamin C supplementation and respiratory infections: a systematic review.",
+          "year": 2004,
+          "pmid": "15605943",
+          "doi": "10.7205/milmed.169.11.920",
+          "url": "https://europepmc.org/article/MED/15605943",
+          "doiUrl": "https://doi.org/10.7205/milmed.169.11.920",
+          "type": "systematic-review"
+        }
+      ],
+      "evidenceFound": 6
+    },
+    {
+      "source": {
+        "kind": "note",
+        "id": "sample-fasting"
+      },
+      "claim": "Intermittent fasting leads to greater fat loss than continuous calorie counting (calorie restriction).",
+      "rating": "mixed",
+      "reason": "One review found fasting gave slightly more fat loss than steady calorie cutting in the short term, but the gap was small and not clinically meaningful, and the other sources do not compare the two approaches directly.",
+      "evidence": [
+        {
+          "title": "Is Fasting Superior to Continuous Caloric Restriction for Weight Loss and Metabolic Outcomes in Obese Adults? A Systematic Review and Meta-Analysis of Randomized Clinical Trials.",
+          "year": 2024,
+          "pmid": "39458528",
+          "doi": "10.3390/nu16203533",
+          "url": "https://europepmc.org/article/MED/39458528",
+          "doiUrl": "https://doi.org/10.3390/nu16203533",
+          "type": "systematic-review"
+        }
+      ],
+      "evidenceFound": 5
+    },
+    {
+      "source": {
+        "kind": "note",
+        "id": "sample-fasting"
+      },
+      "claim": "Intermittent fasting is the most effective diet for losing weight.",
+      "rating": "contradicted",
+      "reason": "Studies mostly find intermittent fasting works about as well as ordinary calorie cutting for weight loss, with only one analysis showing a small edge, so it is not shown to be the single best diet.",
+      "evidence": [
+        {
+          "title": "Effectiveness of intermittent fasting for weight loss in individuals with obesity: A meta-analysis of randomized controlled trials.",
+          "year": 2023,
+          "pmid": "37248144",
+          "doi": "10.1016/j.numecd.2023.05.005",
+          "url": "https://europepmc.org/article/MED/37248144",
+          "doiUrl": "https://doi.org/10.1016/j.numecd.2023.05.005",
+          "type": "meta-analysis"
+        },
+        {
+          "title": "Intermittent Fasting versus Continuous Calorie Restriction: Which Is Better for Weight Loss?",
+          "year": 2022,
+          "pmid": "35565749",
+          "doi": "10.3390/nu14091781",
+          "url": "https://europepmc.org/article/MED/35565749",
+          "doiUrl": "https://doi.org/10.3390/nu14091781",
+          "type": "systematic-review"
+        },
+        {
+          "title": "Comparison of Different Intermittent Fasting Patterns or Different Extents of Calorie Restriction for Weight Loss and Metabolic Improvement in Adults: A Systematic Review and Network Meta-Analysis of Randomized Controlled Trials.",
+          "year": 2026,
+          "pmid": "40367516",
+          "doi": "10.1093/nutrit/nuaf056",
+          "url": "https://europepmc.org/article/MED/40367516",
+          "doiUrl": "https://doi.org/10.1093/nutrit/nuaf056",
+          "type": "systematic-review"
+        }
+      ],
+      "evidenceFound": 6
+    }
+  ],
+  "elapsedS": 196
+}

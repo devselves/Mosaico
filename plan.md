@@ -74,6 +74,7 @@ They meet at the twin state, the device Lua routes and the processor ([contracts
 Design choices:
 - **The Mac does the heavy work and holds every secret.** The device has no HTTP client and an open file API, so the Mac drives it and never sends it a credential.
 - **Images, audio and video are processed on the Mac** by the local processor, using SekerinShotto's extractor. Only a barcode number goes to Open Food Facts; only text and numbers go to Claude, and only when a suggestion is asked for.
+- **Agora runs in the web app, and the Mosaico joins the same conversation through it.** Agora's ESP32 IoT SDK ships closed, prebuilt libraries for the esp32, esp32s2 and esp32s3 only (IDF 4.4), so it cannot run on this ESP32-S31 board, and replacing ESP-Claw would lose everything built on it. Instead the device is a push-to-talk voice terminal: it records a clip, the web app publishes it into the live Agora call, records the agent's spoken reply and serves it back, and the device plays it from a URL. Checked on the board on 2026-11-28: Lua records 16 kHz WAV from the microphone and plays an MP3 streamed from the Mac. Expect a few seconds per turn, not live duplex.
 - **Each member's food log, Strava link and location data are theirs alone.** They are keyed by the devself member id and never shown to other members. Obsidian notes are written only for the Mac's owner.
 - **Suggestions are wellness guidance, not medical advice,** and say so.
 - **Health claims are checked against research, and the check only reports.** A claim checker rates claims in the owner's saved notes and in the app's suggestions (supported, contradicted, mixed, not enough evidence) with citations that the code verifies came from the search. It never edits or tags a note: SekerinShotto's own rule is that models never decide a note's labels.
@@ -101,6 +102,7 @@ One phase per commit, with a review stop between phases. The issues hold the det
 - **Health advice.** Suggestions must not diagnose or prescribe; they describe habits and offer ordinary options.
 - **Automated fact checking is unreliable.** A model can misread a study or cite one that does not exist. Citations are restricted by code to what the search returned, ratings are worded as the state of the evidence, never as "false", and SekerinShotto's rule that Claude reads notes only when asked means the checker runs on request or on an opt-in schedule, not silently in the background.
 - **Scope.** Five existing projects, Agora, Strava, Open Food Facts and new hardware, deadline unknown.
+- **Voice on the device is walk-talkie style.** Each turn waits for the clip to finish and the reply to be recorded, so a few seconds of delay; the live, interruptible conversation stays in the web app.
 - **The device web UI has no login.** Use only on a network we control.
 
 ## Verified so far

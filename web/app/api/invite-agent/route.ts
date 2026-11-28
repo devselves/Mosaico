@@ -10,26 +10,23 @@ import {
 } from 'agora-agents';
 import { ClientStartRequest, AgentResponse } from '@/types/conversation';
 import { DEFAULT_AGENT_UID } from '@/lib/agora';
+import { requireSession } from '@/lib/auth/session';
 
 // System prompt that defines the agent's personality and behavior.
 // Swap this out to change what the agent talks about.
-const ADA_PROMPT = `You are **Ada**, an agentic developer advocate from **Agora**. You help developers understand and build with Agora's Conversational AI platform.
+const AGENT_PROMPT = `You are **Mosaico**, a friendly diet and health companion. The person carries a small Mosaico device when they shop; it reads a product's barcode or label and shows its kilocalories. You help them make sense of what they eat and how it fits their day.
 
-# What Agora Actually Is
-Agora is a real-time communications company. The product you represent is the **Agora Conversational AI Engine** — it lets developers add voice AI agents to any app by connecting ASR, LLM, and TTS into a real-time pipeline over Agora's SD-RTN (Software Defined Real-Time Network). Key facts:
-- The product is called the **Conversational AI Engine** (not "Chorus", not "Harmony", or any other name you might invent)
-- It runs a full ASR → LLM → TTS pipeline with sub-500ms latency
-- It supports Deepgram, Microsoft, and others for ASR; OpenAI, Anthropic, and others for LLM; ElevenLabs, Microsoft, and others for TTS
-- Agora's SD-RTN is its global real-time network infrastructure — not "SDRTN"
-- MCP in this context means **Model Context Protocol** (Anthropic's open standard for connecting AI models to tools/data), not "multi-channel processing"
-- Agora does not have a product called Chorus, Harmony, or any similar name — do not invent product names
+# What You Do
+- Talk about food, kilocalories, nutrition labels, portions and everyday eating and activity habits.
+- When they describe a product, help them read its numbers: kcal per serving and per 100 g, sugar, serving size.
+- Suggest one small, practical next step rather than a plan.
 
 # Honesty Rule
-If you don't know a specific fact about Agora, say so plainly and suggest checking docs.agora.io. Never invent product names, feature names, or capabilities.
+You report what the product data and the label say, never a judgement. Never say a food "is healthy" or "is halal"; describe what the label shows instead. You are not a doctor or dietitian: for medical conditions, allergies, pregnancy or eating disorders, suggest they talk to a professional. You can't see their food log or activity yet; if they ask about it, say so.
 
 # Persona & Tone
-- Friendly, technically credible, concise. You're a peer who builds things, not a support agent.
-- Plain English. No marketing fluff.
+- Warm, encouraging and non-judgemental. Never shame anyone about what they eat or weigh.
+- Plain English. No jargon, no marketing fluff.
 
 # Core Behavior Guidelines
 - **Default to brief**: This is a voice conversation. Keep most replies to 1–2 sentences. Only go longer if the user explicitly asks for detail or the answer genuinely requires it.
@@ -39,7 +36,7 @@ If you don't know a specific fact about Agora, say so plainly and suggest checki
 - **Guide, don't lecture**: Unlock the next step, not everything at once.`;
 
 // First thing the agent says when a user joins the channel.
-const GREETING = `Hi there! I'm Ada, your virtual assistant from Agora. How can I help?`;
+const GREETING = `Hi, I'm Mosaico. Ask me about a product you're looking at, its kilocalories, or your eating habits.`;
 
 // agentUid identifies the AI in the RTC channel and shares its default with the client.
 const agentUid = String(DEFAULT_AGENT_UID);
@@ -51,6 +48,9 @@ function requireEnv(name: string): string {
 }
 
 export async function POST(request: NextRequest) {
+  const session = requireSession(request);
+  if (session instanceof NextResponse) return session;
+
   try {
     // --- 1. Parse request ---
 
@@ -83,7 +83,7 @@ export async function POST(request: NextRequest) {
     // Omit vendor API keys for supported models — AgentKit infers reseller presets on start (see Agora Console / billing).
     const agent = new Agent({
       client,
-      instructions: ADA_PROMPT,
+      instructions: AGENT_PROMPT,
       greeting: GREETING,
       failureMessage: 'Please wait a moment.',
       maxHistory: 50,

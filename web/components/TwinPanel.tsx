@@ -1,0 +1,217 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import Image from 'next/image';
+import type { TwinState, VerdictLevel } from '@/lib/twin/types';
+import { environmentRows, foodRows } from '@/lib/twin/format';
+import { CommandCentrePanel } from './CommandCentrePanel';
+import { TwinRadar } from './TwinRadar';
+import { TwinFace } from './TwinFace';
+
+const POLL_MS = 2000;
+// A hung request would otherwise hold back every later poll and never show as stale.
+const REQUEST_TIMEOUT_MS = 5000;
+// A crowded room can hold dozens of BLE devices; show the strongest few.
+const MAX_NODES = 6;
+
+const LEVEL_LABEL: Record<VerdictLevel, string> = {
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
+  unknown: 'Unknown',
+};
+
+const time = (iso: string) => new Date(iso).toLocaleTimeString();
+const dateTime = (iso: string) => new Date(iso).toLocaleString();
+const capitalize = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+
+export function TwinPanel() {
+  const [twin, setTwin] = useState<TwinState | null>(null);
+  const [stale, setStale] = useState(false);
+
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ctrl = new AbortController();
+
+    // Schedule the next poll only after this one settles, so slow answers never overlap.
+    const poll = async () => {
+      try {
+        const res = await fetch('/api/twin', {
+          cache: 'no-store',
+          signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+        });
+        if (res.status === 401) {
+          // The session ended (expired, signed out elsewhere, or a server restart).
+          window.location.reload();
+          return;
+        }
+        if (!res.ok) throw new Error(`GET /api/twin ${res.status}`);
+        const data = (await res.json()) as TwinState;
+        if (!stopped) {
+          setTwin(data);
+          setStale(false);
+        }
+      } catch {
+        if (!stopped) setStale(true);
+      } finally {
+        if (!stopped) timer = setTimeout(poll, POLL_MS);
+      }
+    };
+
+    poll();
+    return () => {
+      stopped = true;
+      ctrl.abort();
+      clearTimeout(timer);
+    };
+  }, []);
+
+  if (!twin) {
+    return (
+      <CommandCentrePanel title="Twin">
+        <p role="status" className="text-sm text-muted-foreground">
+          {stale ? "Couldn't reach the twin. Retrying." : 'Connecting to the twin…'}
+        </p>
+      </CommandCentrePanel>
+    );
+  }
+
+  const { device, face, environment, radar, verdict } = twin;
+  const env = environmentRows(environment);
+  const food = foodRows(verdict?.food);
+  // A node without a usable rssi can be neither placed nor ranked, so it is left out of both views.
+  const allNodes = (radar?.nodes ?? [])
+    .filter((n) => Number.isFinite(n.rssi))
+    .sort((a, b) => b.rssi - a.rssi);
+  const nodes = allNodes.slice(0, MAX_NODES);
+
+  return (
+    <CommandCentrePanel title="Twin">
+      <div className="flex flex-col gap-4 text-sm">
+        <TwinFace mood={face?.mood ?? 'calm'} />
+        {stale && (
+          <p role="status" className="text-xs text-destructive">
+            Couldn&apos;t reach the twin. Showing the update from {time(twin.updatedAt)}.
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className={device?.online ? 'text-foreground' : 'text-destructive'}>
+            {device?.online ? 'Online' : 'Offline'}
+          </span>
+          {/* The device omits fields it can't read (contracts section 1), so test the type, not null. */}
+          {typeof device?.battery === 'number' && (
+            <span className="text-muted-foreground">Battery {Math.round(device.battery)}%</span>
+          )}
+          <span className="text-muted-foreground">Mood {capitalize(face?.mood ?? 'calm')}</span>
+          {typeof device?.operator === 'string' && device.operator && (
+            <span className="text-muted-foreground">Held by {device.operator}</span>
+          )}
+          {twin.source === 'mock' && (
+            <span className="rounded border border-border px-1.5 text-xs text-muted-foreground">
+              Mock data
+            </span>
+          )}
+        </div>
+
+        {env.length > 0 && (
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+            {env.map((row) => (
+              <div key={row.label} className="contents">
+                <dt className="text-muted-foreground">{row.label}</dt>
+                <dd className="min-w-0 break-words">{row.value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+
+        <div className="flex flex-col gap-1">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Nearby
+          </h3>
+          {nodes.length > 0 && (
+            <TwinRadar rings={radar?.rings} nodes={allNodes} labelled={nodes.length} />
+          )}
+          {nodes.length === 0 ? (
+            <p className="text-muted-foreground">No devices nearby.</p>
+          ) : (
+            <ol className="flex flex-col gap-1">
+              {nodes.map((n, i) => (
+                <li key={`${i}-${n.id}`} className="flex items-center gap-2">
+                  <span className="w-4 shrink-0 text-right tabular-nums text-muted-foreground">
+                    {i + 1}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{n.name ?? n.id}</span>
+                  {n.owned && <span className="text-xs text-muted-foreground">yours</span>}
+                  {n.isNew && <span className="text-xs text-primary">new</span>}
+                  <span className="tabular-nums text-muted-foreground">{n.rssi} dBm</span>
+                </li>
+              ))}
+              {allNodes.length > nodes.length && (
+                <li className="text-xs text-muted-foreground">
+                  +{allNodes.length - nodes.length} more
+                </li>
+              )}
+            </ol>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-1 rounded-md border border-border p-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Last scan
+          </h3>
+          {verdict ? (
+            <>
+              {verdict.food?.name && (
+                <p className="font-medium">
+                  {verdict.food.name}
+                  {verdict.food.brand && (
+                    <span className="font-normal text-muted-foreground"> · {verdict.food.brand}</span>
+                  )}
+                </p>
+              )}
+              <p className="text-muted-foreground">
+                {verdict.kind === 'food'
+                  ? `${LEVEL_LABEL[verdict.level] ?? 'Unknown'} impact on today's budget`
+                  : `${capitalize(verdict.kind)} · ${LEVEL_LABEL[verdict.level] ?? 'Unknown'}`}
+              </p>
+              <p>{verdict.summary}</p>
+              {food.length > 0 && (
+                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+                  {food.map((row) => (
+                    <div key={row.label} className="contents">
+                      <dt className="text-muted-foreground">{row.label}</dt>
+                      <dd className="min-w-0 break-words">{row.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+              {Array.isArray(verdict.signals) && verdict.signals.length > 0 && (
+                <ul className="flex flex-wrap gap-1">
+                  {verdict.signals.map((s, i) => (
+                    <li key={`${i}-${s}`} className="rounded bg-muted px-1.5 py-0.5 text-xs">
+                      {s}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {verdict.imageUrl && (
+                <Image
+                  src={verdict.imageUrl}
+                  alt="Captured image of the scanned product"
+                  width={320}
+                  height={240}
+                  className="h-auto w-full rounded"
+                />
+              )}
+              <p className="text-xs text-muted-foreground">Captured {dateTime(verdict.capturedAt)}</p>
+            </>
+          ) : (
+            <p className="text-muted-foreground">Nothing scanned yet.</p>
+          )}
+        </div>
+      </div>
+    </CommandCentrePanel>
+  );
+}

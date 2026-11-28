@@ -15,6 +15,7 @@ it is never stored in the repository.
     mosaico.py deploy                      upload device/skills/mosaico_twin
     mosaico.py boot-rule install|remove    add or remove the rule that starts the twin at boot
     mosaico.py restart                     restart the device (applies router rule changes)
+    mosaico.py backup-files DIR            copy every file on the device's storage into DIR (keep it out of git)
 """
 
 from __future__ import annotations
@@ -129,6 +130,30 @@ def cmd_deploy() -> None:
         cmd_put(str(local), remote)
 
 
+def cmd_backup_files(dest: str, root: str = "/") -> None:
+    """Copy every file the device's file API can see (its /nand storage) into dest, keeping the tree."""
+    out = Path(dest).expanduser()
+    count = total = 0
+    stack = [root]
+    while stack:
+        path = stack.pop()
+        status, _, payload = request("GET", "/api/files?path=" + urllib.parse.quote(path))
+        for entry in json.loads(ok_or_exit(status, payload, f"list {path}")).get("entries", []):
+            if entry.get("is_dir"):
+                stack.append(entry["path"])
+                continue
+            status, _, data = request("GET", remote_file_path(entry["path"]), timeout=120)
+            if status >= 400:
+                print(f"skipped {entry['path']}: HTTP {status}")
+                continue
+            target = out / entry["path"].lstrip("/")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            count += 1
+            total += len(data)
+    print(f"backed up {count} files, {total} bytes, to {out}")
+
+
 RULES_PATH = "/router_rules/router_rules.json"
 BOOT_RULE_ID = "mosaico_twin_boot"
 BOOT_RULE = {
@@ -163,7 +188,11 @@ def cmd_boot_rule(action: str) -> None:
 
 
 def cmd_restart() -> None:
-    status, _, payload = request("POST", "/api/restart", b"{}", "application/json")
+    try:
+        status, _, payload = request("POST", "/api/restart", b"{}", "application/json", timeout=8)
+    except (TimeoutError, urllib.error.URLError, ConnectionError):
+        print("restart sent; the device went down before answering")
+        return
     print(ok_or_exit(status, payload, "restart").decode() or f"HTTP {status}")
 
 
@@ -188,6 +217,8 @@ def main(argv: list[str]) -> None:
         cmd_twin(args[0].upper(), args[1], args[2] if len(args) > 2 else None)
     elif cmd == "deploy":
         cmd_deploy()
+    elif cmd == "backup-files":
+        cmd_backup_files(args[0])
     elif cmd == "boot-rule":
         cmd_boot_rule(args[0] if args else "")
     elif cmd == "restart":

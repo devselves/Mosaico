@@ -45,6 +45,38 @@ Responses:
 - `{ "success": true, "state": "already-stopping" }` for idempotent stop state
 - `{ "error": string }` on failure
 
+### `POST /api/auth/signin`, `POST /api/auth/signout`, `GET /api/auth/session`
+
+- Sign in: `Content-Type: application/json` body `{ "code": string }` → `200 { "name" }` and the `mosaico_session` cookie. `403` for a cross-site request; `415` for another content type; `400` for a missing or blank code; `401` for a wrong code; `403` for the devself admin token; `429` with `Retry-After` when this app's limits (5 wrong per browser in 15 min; 7 in total since the last devself success or lock expiry) or devself's lockout apply; `502` when devself can't be reached; `503` when `DEVSELF_URL` isn't set (outside mock mode).
+- Sign out: `200 { "ok": true }`; deletes the session and clears the cookie. `403` for a cross-site request.
+- Session: `200 { "name" }` or `401`.
+- `GET /api/twin`, `GET /api/generate-agora-token`, `POST /api/invite-agent` and `POST /api/stop-conversation` answer `401 { "error": "Sign in first." }` without a session.
+
+### `GET /api/team/projects`, `GET /api/team/events`
+
+Read from devself with the session's code (`/me`, `/events`).
+
+- Projects: `200 { "projects": [{ "id", "title", "status", "deadline", "role", "kind" }] }`.
+- Events: `200 { "events": [{ "date", "end", "time", "where", "title", "deadline", "href" }] }`, only those ending today or later, soonest first, at most 10.
+- `401` without a session, or when devself no longer accepts the code (the session is then ended); `403` for a member not on the team; `429` with `Retry-After` passed from devself; `502` when devself fails; `503` when `DEVSELF_URL` isn't set outside mock mode. With `MOSAICO_MOCK=1` and no `DEVSELF_URL` they give fixed mock data.
+
+### `GET|POST /api/device/<route>`
+
+A members-only proxy to the device (docs/contracts.md section 4). `GET` `ping`, `state` (passes `?since=`), `capture/latest` (JPEG) and `voice/clip-<n>.wav`; `POST` `face`, `view`, `radar`, `verdict`, `clear`, `calibrate`, `capture` and `say` with a JSON body (16 KB max; an empty body is sent as `{}`). Only a numeric `?since=` is forwarded. Responses keep the device's status; their content type is passed only for JSON, JPEG and WAV or MP3 audio, else `application/octet-stream`, always with `nosniff`. A member can make the device play any URL with `say`, so the team is trusted with that.
+
+- The device's status and body pass through.
+- `401` without a session; `404` for any other route; `405` for the wrong method; `400` for a non-JSON body; `413` for a body over 16 KB; `502` when the device doesn't answer (2 s, 10 s for capture and files).
+- With `MOSAICO_MOCK=1` or no `DEVICE_BASE_URL`: `state` and `ping` give mock data, posts give `204`, and captures and clips give `503`.
+
+### `POST /api/device/audio`, `GET /api/device/audio/<id>.wav`
+
+- Upload (member only): body `audio/wav` (also `audio/x-wav` or `audio/wave`; RIFF/WAVE, 3 MB max) → `200 { "id", "url", "sent" }`. When a device and `MOSAICO_LAN_URL` are set, the server sends the device `POST /api/lua/twin/say { url }` (`sent: true` if it accepted). `401` without a session; `415` for anything not WAV; `413` over 3 MB.
+- Fetch: no session (the device can't sign in); the id is 128 random bits and expires after 5 minutes. `200 audio/wav`, otherwise `404`.
+
+### `GET /api/twin`
+
+A `TwinState`. With `DEVICE_BASE_URL` set and the device answering within 2 s it has `source: "device"`, normalised `device`, `face` and `environment`, an empty radar and `verdict: null`. Otherwise it is the mock (`source: "mock"`). `401` without a session.
+
 ### `GET /api/health`
 
 No input. Reports whether required config is present, never the values.

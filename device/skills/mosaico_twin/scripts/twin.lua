@@ -8,8 +8,8 @@ local system = require("system")
 local thread = require("thread")
 
 local APP_ID = "twin"
-local CMD_Q, STATE_Q = "twin_cmd", "twin_state"
-local UI_JOB = "twin-ui"
+local CMD_Q, STATE_Q, VOICE_Q = "twin_cmd", "twin_state", "twin_voice"
+local UI_JOB, VOICE_JOB = "twin-ui", "twin-voice"
 local MOODS = { calm = true, busy = true, think = true, alert = true, focus = true }
 
 local here = (debug.getinfo(1, "S").source or ""):match("^@(.*/)") or "/nand/skills/mosaico_twin/scripts/"
@@ -17,12 +17,13 @@ local here = (debug.getinfo(1, "S").source or ""):match("^@(.*/)") or "/nand/ski
 -- Queues and the UI job --------------------------------------------------------
 local CMD_ITEM = 2048
 local queues = {}
-for _, q in ipairs({ { CMD_Q, 4, CMD_ITEM }, { STATE_Q, 4, 4096 } }) do
+for _, q in ipairs({ { CMD_Q, 4, CMD_ITEM }, { STATE_Q, 4, 4096 }, { VOICE_Q, 4, 512 } }) do
   local ok, r1, r2 = pcall(thread.sync.queue_create, q[1], { depth = q[2], item_size = q[3] })
   queues[q[1]] = ok and (r1 and "ok" or tostring(r2)) or tostring(r1)
 end
 
 local ui_started, ui_info = thread.start(here .. "ui.lua", {}, { name = UI_JOB, replace = true, timeout_ms = 0 })
+local voice_started, voice_info = thread.start(here .. "voice.lua", {}, { name = VOICE_JOB, replace = true, timeout_ms = 0 })
 
 local latest = nil
 local function drain()
@@ -96,7 +97,8 @@ local app = http.app(APP_ID)
 
 app:get("/ping", function(_req)
   return { json = { ok = true, app = APP_ID, uptime = system.uptime(), ui_started = ui_started == true,
-                    ui = ui_started and nil or tostring(ui_info), queues = queues } }
+                    ui = ui_started and nil or tostring(ui_info), voice_started = voice_started == true,
+                    voice = voice_started and nil or tostring(voice_info), queues = queues } }
 end)
 
 app:get("/state", function(req)
@@ -139,6 +141,12 @@ app:post("/verdict", function(req)
   return sent_or_busy(send({ cmd = "verdict", verdict = data }))
 end)
 
+-- Body { seconds? } (5-60, default 20): turn the device slowly through every direction meanwhile.
+app:post("/calibrate", function(req)
+  local data = body_json(req) or {}
+  return sent_or_busy(send({ cmd = "calibrate", seconds = tonumber(data.seconds) or 20 }))
+end)
+
 app:post("/clear", function(_req)
   return sent_or_busy(send({ cmd = "clear" }))
 end)
@@ -156,13 +164,36 @@ app:post("/capture", function(req)
   return { json = info }
 end)
 
+-- Body { url, volume? }: the device fetches and plays the audio (MP3, AAC, WAV) from that URL.
+app:post("/say", function(req)
+  local data = body_json(req)
+  local url = data and data.url
+  if type(url) ~= "string" or #url > 400 or not url:match("^https?://[%w%.%-:]+/") then
+    return bad("url must be an http(s) address of 400 characters or fewer")
+  end
+  local ok, err = thread.sync.queue_send(VOICE_Q, json.encode({ cmd = "say", url = url, volume = data.volume }), 200)
+  return sent_or_busy(ok, err)
+end)
+
+-- Development only: start one of our own scripts in dev/ by name (letters, digits, underscore).
+app:post("/dev", function(req)
+  local data = body_json(req) or {}
+  local name = type(data.name) == "string" and data.name or ""
+  if not name:match("^[%w_]+$") then return bad("name must be letters, digits or underscore") end
+  local ok, info = thread.start(here .. "dev/" .. name .. ".lua", type(data.args) == "table" and data.args or {},
+    { name = "twin-dev", replace = true, timeout_ms = 120000 })
+  return { json = { ok = ok == true, info = tostring(info) } }
+end)
+
 app:post("/stop", function(_req)
+  pcall(thread.stop, VOICE_JOB, 2000)
   pcall(thread.stop, UI_JOB, 2000)
-  return { json = { ok = true, stopped = UI_JOB } }
+  return { json = { ok = true, stopped = { UI_JOB, VOICE_JOB } } }
 end)
 
 print("[twin] serving " .. app:url() .. " ui=" .. tostring(ui_started) .. " " .. tostring(ui_info or ""))
 local ok, err = xpcall(function() app:serve_forever() end, debug.traceback)
+pcall(thread.stop, VOICE_JOB, 2000)
 pcall(thread.stop, UI_JOB, 2000)
 if not ok then
   print("[twin] " .. tostring(err))

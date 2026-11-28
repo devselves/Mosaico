@@ -1,6 +1,7 @@
 import { AgoraClient, Agent } from 'agora-agents';
 import { RtcTokenBuilder } from 'agora-token';
 import { NextRequest } from 'next/server';
+import { SESSION_COOKIE, createSession } from '../lib/auth/session';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
@@ -15,6 +16,12 @@ function getJson(response: Response) {
 process.env.NEXT_PUBLIC_AGORA_APP_ID = '0123456789abcdef0123456789abcdef';
 process.env.NEXT_AGORA_APP_CERTIFICATE = 'fedcba9876543210fedcba9876543210';
 
+// The twin and voice-agent routes need a signed-in member (lib/auth/session.ts).
+const SESSION = `${SESSION_COOKIE}=${createSession('Test member', 'test-code')}`;
+function withSession(init: ConstructorParameters<typeof NextRequest>[1] = {}) {
+  return { ...init, headers: { ...((init.headers as Record<string, string>) ?? {}), cookie: SESSION } };
+}
+
 async function verifyGenerateAgoraTokenRoute() {
   const { GET: generateAgoraToken } =
     await import('../app/api/generate-agora-token/route');
@@ -27,9 +34,7 @@ async function verifyGenerateAgoraTokenRoute() {
   }) as typeof RtcTokenBuilder.buildTokenWithRtm;
 
   try {
-    const request = new NextRequest(
-      'http://localhost:3000/api/generate-agora-token?uid=4321&channel=test-channel',
-    );
+    const request = new NextRequest('http://localhost:3000/api/generate-agora-token?uid=4321&channel=test-channel', withSession());
     const response = await generateAgoraToken(request);
     const body = await getJson(response);
 
@@ -79,9 +84,7 @@ async function verifyGenerateAgoraTokenReplacesZeroUid() {
   }) as typeof RtcTokenBuilder.buildTokenWithRtm;
 
   try {
-    const request = new NextRequest(
-      'http://localhost:3000/api/generate-agora-token?uid=0&channel=test-channel',
-    );
+    const request = new NextRequest('http://localhost:3000/api/generate-agora-token?uid=0&channel=test-channel', withSession());
     const response = await generateAgoraToken(request);
     const body = await getJson(response);
 
@@ -293,10 +296,10 @@ async function verifyChatCompletionsSseDone() {
 
 async function verifyInviteAgentValidation() {
   const { POST: inviteAgent } = await import('../app/api/invite-agent/route');
-  const request = new NextRequest('http://localhost:3000/api/invite-agent', {
+  const request = new NextRequest('http://localhost:3000/api/invite-agent', withSession({
     body: JSON.stringify({ channel_name: 'missing-requester' }),
     method: 'POST',
-  });
+  }));
   const response = await inviteAgent(request);
   const body = await getJson(response);
 
@@ -318,8 +321,10 @@ async function verifyInviteAgentSuccess() {
     agentUid?: string;
     remoteUids?: string[];
   } | null = null;
+  let capturedAgent: Agent | null = null;
 
-  Agent.prototype.createSession = ((sessionConfig: unknown) => {
+  Agent.prototype.createSession = (function (this: Agent, sessionConfig: unknown) {
+    capturedAgent = this;
     capturedSessionConfig = sessionConfig as {
       channel?: string;
       agentUid?: string;
@@ -331,13 +336,13 @@ async function verifyInviteAgentSuccess() {
   }) as unknown as typeof Agent.prototype.createSession;
 
   try {
-    const request = new NextRequest('http://localhost:3000/api/invite-agent', {
+    const request = new NextRequest('http://localhost:3000/api/invite-agent', withSession({
       body: JSON.stringify({
         requester_id: 'user-4321',
         channel_name: 'test-channel',
       }),
       method: 'POST',
-    });
+    }));
     const response = await inviteAgent(request);
     const body = await getJson(response);
 
@@ -376,6 +381,15 @@ async function verifyInviteAgentSuccess() {
         JSON.stringify(['user-4321']),
       'POST /api/invite-agent should scope the session to the requesting user',
     );
+    const agent = capturedAgent as Agent | null;
+    assert(
+      agent?.instructions?.includes('Mosaico') && !agent.instructions.includes('Ada'),
+      'POST /api/invite-agent should start the agent with the Mosaico prompt',
+    );
+    assert(
+      agent?.greeting?.includes('Mosaico'),
+      'POST /api/invite-agent should start the agent with the Mosaico greeting',
+    );
   } finally {
     Agent.prototype.createSession = originalCreateSession;
   }
@@ -384,12 +398,10 @@ async function verifyInviteAgentSuccess() {
 async function verifyStopConversationValidation() {
   const { POST: stopConversation } =
     await import('../app/api/stop-conversation/route');
-  const request = new NextRequest(
-    'http://localhost:3000/api/stop-conversation',
-    {
+  const request = new NextRequest('http://localhost:3000/api/stop-conversation', withSession({
       body: JSON.stringify({}),
       method: 'POST',
-    },
+    }),
   );
   const response = await stopConversation(request);
   const body = await getJson(response);
@@ -418,12 +430,10 @@ async function verifyStopConversationSuccess() {
   } as typeof AgoraClient.prototype.stopAgent;
 
   try {
-    const request = new NextRequest(
-      'http://localhost:3000/api/stop-conversation',
-      {
+    const request = new NextRequest('http://localhost:3000/api/stop-conversation', withSession({
         body: JSON.stringify({ agent_id: 'mock-agent-id' }),
         method: 'POST',
-      },
+      }),
     );
     const response = await stopConversation(request);
     const body = await getJson(response);
@@ -469,6 +479,778 @@ async function verifyHealthRoute() {
     );
   } finally {
     process.env.NEXT_AGORA_APP_CERTIFICATE = original;
+  }
+}
+
+async function verifyTwinRouteAndEnvironmentRows() {
+  const { GET: twin } = await import('../app/api/twin/route');
+  const { mockTwinState } = await import('../lib/twin/mock');
+  const { environmentRows, foodRows } = await import('../lib/twin/format');
+
+  const response = await twin(new NextRequest('http://localhost:3000/api/twin', withSession()));
+  const body = await getJson(response);
+  assert(response.status === 200, 'GET /api/twin should return 200');
+  assert(
+    response.headers.get('cache-control') === 'no-store',
+    'GET /api/twin should not be cached',
+  );
+  assert(body.version === 1, 'GET /api/twin should return twin version 1');
+
+  const full = mockTwinState().environment;
+  const fullRows = environmentRows(full);
+  assert(
+    fullRows.length === Object.keys(full).length,
+    'environmentRows should show every mock environment field',
+  );
+  for (const key of Object.keys(full) as (keyof typeof full)[]) {
+    const partial = { ...full };
+    delete partial[key];
+    const rows = environmentRows(partial);
+    assert(
+      rows.length === fullRows.length - 1,
+      `environmentRows should skip only the missing ${key} field`,
+    );
+  }
+  assert(environmentRows({}).length === 0, 'environmentRows({}) should be empty');
+  assert(environmentRows(undefined).length === 0, 'environmentRows(undefined) should be empty');
+  assert(
+    environmentRows({ light: {} as never, accel: { x: 1 } as never }).length === 0,
+    'environmentRows should skip partial device objects instead of throwing',
+  );
+
+  const food = mockTwinState().verdict?.food;
+  assert(food, 'the mock twin should carry a food result');
+  assert(
+    JSON.stringify(foodRows(food).map((r) => r.label)) ===
+      JSON.stringify(['Per serving', 'Per 100 g', 'Barcode', 'Source']),
+    'foodRows should show kcal per serving, per 100 g, barcode and source',
+  );
+  assert(
+    foodRows(food)[0].value === '120 kcal (28 g)',
+    'foodRows should put the serving size next to kcal per serving',
+  );
+  assert(
+    foodRows({ name: 'Plain', source: 'label' }).map((r) => r.label).join() === 'Source',
+    'foodRows should skip missing kcal, serving and barcode',
+  );
+  assert(foodRows(undefined).length === 0, 'foodRows(undefined) should be empty');
+  assert(
+    !foodRows(food).some((r) => /healthy|halal/i.test(r.value)),
+    'foodRows must never judge a product as healthy or halal',
+  );
+}
+
+async function verifyRadarPlacement() {
+  const { radarFraction, radarPoint, radarRingFractions } = await import('../lib/twin/radar');
+  const { mockTwinState } = await import('../lib/twin/mock');
+  const { rings, nodes } = mockTwinState().radar;
+  const ringAt = radarRingFractions(rings);
+  const band = (rssi: number) => ringAt.findIndex((f) => radarFraction(rssi) <= f);
+
+  // reapan's formula, shared with the device and panvim (contracts section 1).
+  const close = (a: number, b: number) => Math.abs(a - b) < 1e-9;
+  assert(
+    close(ringAt[0], 20 / 70) && close(ringAt[1], 40 / 70) && close(ringAt[2], 60 / 70),
+    'rings -50/-70/-90 should sit at 0.29, 0.57 and 0.86 of the radius',
+  );
+  // Inside -50 is band 0, -50..-70 band 1, -70..-90 band 2.
+  const expected: Record<string, number> = { n1: 0, n2: 1, n3: 2, n4: 2 };
+  for (const node of nodes) {
+    assert(
+      band(node.rssi) === expected[node.id],
+      `radar node ${node.id} (${node.rssi} dBm) should sit in band ${expected[node.id]}`,
+    );
+  }
+  assert(radarFraction(-120) === 1, 'weaker than -100 dBm should clamp to the edge');
+  assert(radarFraction(-10) === 0.06, 'a very strong node should stop at 0.06, off the centre dot');
+  assert(radarFraction(Number.NaN) === 1, 'a missing rssi should sit on the edge');
+  assert(
+    JSON.stringify(radarRingFractions([])) === JSON.stringify(ringAt),
+    'empty rings should fall back to -50/-70/-90',
+  );
+  const up = radarPoint(-70, 0);
+  const right = radarPoint(-70, 90);
+  assert(Math.abs(up.x) < 1e-9 && up.y < 0, 'angle 0 should draw straight up');
+  assert(right.x > 0 && Math.abs(right.y) < 1e-9, 'angle 90 should draw to the right (clockwise)');
+}
+
+async function verifyFaceMoods() {
+  const { FACE_MOODS, faceParams, mixFace, resolveMood } = await import('../lib/twin/face');
+  const moods = ['calm', 'busy', 'think', 'alert', 'focus'] as const;
+  assert(
+    JSON.stringify(Object.keys(FACE_MOODS).sort()) === JSON.stringify([...moods].sort()),
+    'the face should define exactly the five contract moods',
+  );
+  // contracts.md section 2 colours; alert is the only red and the only still mood.
+  assert(FACE_MOODS.calm.rgb.join() === '79,168,139', 'calm should be #4fa88b');
+  assert(FACE_MOODS.alert.rgb.join() === '224,90,90', 'alert should be red (224, 90, 90)');
+  assert(
+    moods.every((m) => FACE_MOODS[m].still === (m === 'alert')),
+    'only alert should be still',
+  );
+  assert(FACE_MOODS.think.eyeSquash < 0.5, 'think should narrow the eyes to a slit');
+  assert(faceParams('nonsense') === FACE_MOODS.calm, 'an unknown mood should fall back to calm');
+  assert(faceParams(undefined) === FACE_MOODS.calm, 'a missing mood should fall back to calm');
+  assert(
+    faceParams('constructor') === FACE_MOODS.calm && resolveMood('toString') === 'calm',
+    'inherited object keys should not count as moods',
+  );
+  assert(resolveMood('alert') === 'alert', 'resolveMood should keep a known mood');
+
+  const half = mixFace(FACE_MOODS.calm, FACE_MOODS.alert, 0.5);
+  assert(Math.abs(half.rgb[0] - (79 + 224) / 2) < 1e-9, 'mixFace should blend the colour');
+  assert(Math.abs(half.girth - (0.95 + 0.84) / 2) < 1e-9, 'mixFace should blend the size');
+  assert(half.lobes === 5 && half.still, 'mixFace should take the target lobes and stillness');
+  assert(
+    JSON.stringify(mixFace(FACE_MOODS.calm, FACE_MOODS.busy, 2)) === JSON.stringify(FACE_MOODS.busy),
+    'mixFace should clamp past the end to the target',
+  );
+}
+
+async function verifySignIn() {
+  const { createSignInHandler, newLimiterState, MOCK_MEMBER_CODE } = await import('../lib/auth/signin');
+  const { GET: session } = await import('../app/api/auth/session/route');
+  const { POST: signOut } = await import('../app/api/auth/signout/route');
+  const { GET: twin } = await import('../app/api/twin/route');
+
+  const CODES = ['good-code-123', 'admin-token-123', 'locked-code-123', 'down-code-123'];
+  let called = 0;
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    called++;
+    assert(url === 'https://devself.test/whoami', 'sign-in should ask devself /whoami');
+    const token = new Headers(init?.headers).get('authorization');
+    if (token === 'Bearer good-code-123') return Response.json({ ok: true, role: 'member', name: 'Alice', team: true });
+    if (token === 'Bearer admin-token-123') return Response.json({ ok: true, role: 'admin' });
+    if (token === 'Bearer locked-code-123') {
+      return Response.json({ error: 'locked' }, { status: 429, headers: { 'retry-after': '120' } });
+    }
+    if (token === 'Bearer down-code-123') throw new Error('network down');
+    return Response.json({ error: 'unauthorized' }, { status: 401 });
+  }) as typeof fetch;
+
+  // Capture every log line, to prove no code is ever written to one.
+  const logged: string[] = [];
+  const original = { info: console.info, warn: console.warn, error: console.error, log: console.log };
+  for (const level of ['info', 'warn', 'error', 'log'] as const) {
+    console[level] = (...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    };
+  }
+  const env = { url: process.env.DEVSELF_URL, mock: process.env.MOSAICO_MOCK };
+  process.env.DEVSELF_URL = 'https://devself.test/';
+  delete process.env.MOSAICO_MOCK;
+
+  let t = 1_000_000;
+  const cookieOf = (res: Response, name: string) =>
+    res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`)) ?? '';
+  const handler = (state = newLimiterState()) => createSignInHandler({ fetchImpl, now: () => t, state });
+  type Opts = { cookie?: string; raw?: boolean; headers?: Record<string, string>; host?: string };
+  const signInWith = (POST: ReturnType<typeof handler>) => (code: string, opts: Opts = {}) =>
+    POST(
+      new NextRequest(`http://${opts.host ?? 'localhost:3000'}/api/auth/signin`, {
+        method: 'POST',
+        body: opts.raw ? code : JSON.stringify({ code }),
+        headers: {
+          'content-type': 'application/json',
+          ...(opts.cookie ? { cookie: opts.cookie } : {}),
+          ...(opts.headers ?? {}),
+        },
+      }),
+    );
+
+  try {
+    const state = newLimiterState();
+    const signIn = signInWith(handler(state));
+
+    const ok = await signIn('good-code-123');
+    const okText = await ok.clone().text();
+    const sessionCookie = cookieOf(ok, 'mosaico_session');
+    assert(ok.status === 200 && (await ok.json()).name === 'Alice', 'a member code should sign in as that member');
+    assert(
+      /HttpOnly/i.test(sessionCookie) && /SameSite=strict/i.test(sessionCookie),
+      'the session cookie should be httpOnly and SameSite=Strict',
+    );
+    assert(!/;\s*Secure/i.test(sessionCookie), 'Secure should follow NODE_ENV (not production here), not the request');
+    assert(
+      !sessionCookie.includes('good-code') && !okText.includes('good-code'),
+      'the code should not be in the cookie or the body',
+    );
+    const sessionPair = sessionCookie.split(';')[0];
+    const me = await session(
+      new NextRequest('http://localhost:3000/api/auth/session', { headers: { cookie: sessionPair } }),
+    );
+    assert(me.status === 200 && (await me.json()).name === 'Alice', 'the session should survive a reload');
+
+    // Requests that never reach devself.
+    const before = called;
+    assert((await signIn('{bad', { raw: true })).status === 400, 'a malformed body should be 400');
+    assert((await signIn('   ')).status === 400, 'a blank code should be 400');
+    assert(
+      (await signIn('x', { headers: { 'content-type': 'text/plain' } })).status === 415,
+      'a non-JSON content type should be 415 (a cross-site form can only send text/plain)',
+    );
+    assert(
+      (await signIn('x', { headers: { origin: 'https://evil.example' } })).status === 403,
+      'a request from another origin should be refused',
+    );
+    assert(
+      (await signIn('x', { headers: { 'sec-fetch-site': 'cross-site' } })).status === 403,
+      'a cross-site fetch should be refused',
+    );
+    assert(
+      (await signIn('x', { headers: { origin: 'http://localhost:3000', 'sec-fetch-site': 'same-origin' } })).status === 401,
+      'a same-origin request should go through (this one is a wrong code)',
+    );
+    assert(called === before + 1, 'refused requests should never reach devself');
+    state.wrong = 0; // forget that one wrong code for the counts below
+
+    const admin = await signIn('admin-token-123');
+    assert(admin.status === 403 && !cookieOf(admin, 'mosaico_session'), 'the admin token should not get a session');
+    assert((await signIn('down-code-123')).status === 502, 'devself being down should be a 502');
+
+    // One browser: five wrong codes reach devself, the sixth does not.
+    const first = await signIn('wrong-1');
+    assert(first.status === 401, 'a wrong code should be refused');
+    const browserA = cookieOf(first, 'mosaico_client').split(';')[0];
+    assert(browserA, 'the first attempt should mark the browser');
+    for (let i = 2; i <= 5; i++) {
+      assert((await signIn(`wrong-${i}`, { cookie: browserA })).status === 401, `wrong code ${i} should be refused`);
+    }
+    const callsAfterFive = called;
+    const sixth = await signIn('wrong-6', { cookie: browserA });
+    assert(sixth.status === 429 && called === callsAfterFive, 'the 6th rapid wrong code should be refused without calling devself');
+    assert(Number(sixth.headers.get('retry-after')) > 0, 'the refusal should say when to retry');
+
+    // In total: 7 wrong codes since the last success, then nobody reaches devself.
+    const b1 = await signIn('wrong-b1');
+    const browserB = cookieOf(b1, 'mosaico_client').split(';')[0];
+    assert((await signIn('wrong-b2', { cookie: browserB })).status === 401, 'the 7th wrong code in total still reaches devself');
+    const callsAtSeven = called;
+    assert((await signIn('good-code-123', { cookie: browserB })).status === 429 && called === callsAtSeven, 'past 7 wrong codes nobody should reach devself');
+
+    // devself's count never decays, so neither does this one.
+    t += 16 * 60 * 1000;
+    assert(
+      (await signIn('good-code-123', { cookie: browserA })).status === 429 && called === callsAtSeven,
+      'waiting 15 minutes should not reset the shared count (devself does not decay it)',
+    );
+
+    // A successful sign-in resets the count, as devself does.
+    // Read through a function, so TypeScript doesn't narrow the count after each assert.
+    const wrongIn = (st: { wrong: number }) => st.wrong;
+    const resetState = newLimiterState();
+    const signIn2 = signInWith(handler(resetState));
+    for (let i = 0; i < 4; i++) await signIn2(`wrong-r${i}`);
+    assert(wrongIn(resetState) === 4, 'wrong codes should be counted');
+    assert((await signIn2('good-code-123')).status === 200 && wrongIn(resetState) === 0, 'a successful sign-in should reset the count');
+
+    // An observed devself lock: refuse without calling until it ends, then the count resets.
+    const lockState = newLimiterState();
+    lockState.wrong = 6;
+    const signIn3 = signInWith(handler(lockState));
+    const locked = await signIn3('locked-code-123');
+    assert(locked.status === 429 && locked.headers.get('retry-after') === '120', 'the devself lockout should pass through');
+    const callsAtLock = called;
+    assert((await signIn3('good-code-123')).status === 429 && called === callsAtLock, 'during the lock devself should not be asked');
+    t += 121 * 1000;
+    assert((await signIn3('good-code-123')).status === 200 && wrongIn(lockState) === 0, 'after the lock ends the count should reset');
+
+    // Sign out: refused cross-site; otherwise ends the session.
+    const crossOut = await signOut(
+      new NextRequest('http://localhost:3000/api/auth/signout', {
+        method: 'POST',
+        headers: { cookie: sessionPair, origin: 'https://evil.example' },
+      }),
+    );
+    assert(crossOut.status === 403, 'a cross-site sign-out should be refused');
+    const out = await signOut(
+      new NextRequest('http://localhost:3000/api/auth/signout', { method: 'POST', headers: { cookie: sessionPair } }),
+    );
+    assert(out.status === 200 && /Max-Age=0/i.test(cookieOf(out, 'mosaico_session')), 'sign out should clear the cookie');
+    const after = await session(
+      new NextRequest('http://localhost:3000/api/auth/session', { headers: { cookie: sessionPair } }),
+    );
+    assert(after.status === 401, 'after sign out the session should be gone');
+
+    const gated = await twin(new NextRequest('http://localhost:3000/api/twin'));
+    assert(gated.status === 401, 'gated routes should answer 401 without a session');
+
+    // Mock mode: only with no DEVSELF_URL, and only on this machine's loopback address.
+    delete process.env.DEVSELF_URL;
+    const mockSignIn = signInWith(handler());
+    assert((await mockSignIn(MOCK_MEMBER_CODE)).status === 503, 'without DEVSELF_URL or mock mode sign-in should be unavailable');
+    process.env.MOSAICO_MOCK = '1';
+    const mocked = await mockSignIn(MOCK_MEMBER_CODE);
+    assert(mocked.status === 200 && (await mocked.json()).name === 'Mock member', 'mock mode should accept the mock code on localhost');
+    assert(
+      (await mockSignIn(MOCK_MEMBER_CODE, { host: '192.168.1.5:3000' })).status === 503,
+      'the mock code should not work from the shared network',
+    );
+
+    const all = logged.join('\n');
+    assert(!CODES.some((c) => all.includes(c)) && !/wrong-(\d|b\d|r\d)/.test(all), 'no code should appear in a log line');
+  } finally {
+    Object.assign(console, original);
+    if (env.url === undefined) delete process.env.DEVSELF_URL;
+    else process.env.DEVSELF_URL = env.url;
+    if (env.mock === undefined) delete process.env.MOSAICO_MOCK;
+    else process.env.MOSAICO_MOCK = env.mock;
+  }
+}
+
+async function verifySignInRaceAndGates() {
+  const { createSignInHandler, newLimiterState } = await import('../lib/auth/signin');
+
+  // Wrong codes sent at the same moment must not get past the limits together.
+  let called = 0;
+  const slowWrong = (async () => {
+    called++;
+    await new Promise((r) => setTimeout(r, 20));
+    return Response.json({ error: 'unauthorized' }, { status: 401 });
+  }) as typeof fetch;
+  const quiet = { warn: console.warn, info: console.info, error: console.error };
+  console.warn = console.info = console.error = () => {};
+  const env = process.env.DEVSELF_URL;
+  process.env.DEVSELF_URL = 'https://devself.test';
+  try {
+    const POST = createSignInHandler({ fetchImpl: slowWrong, now: () => 5_000_000, state: newLimiterState() });
+    const attempt = (i: number, cookie?: string) =>
+      POST(
+        new NextRequest('http://localhost:3000/api/auth/signin', {
+          method: 'POST',
+          body: JSON.stringify({ code: `race-${i}` }),
+          headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+        }),
+      );
+    const browser = 'mosaico_client=race-browser-0000000001';
+    const oneBrowser = await Promise.all(Array.from({ length: 8 }, (_, i) => attempt(i, browser)));
+    assert(called === 5, `8 simultaneous wrong codes from one browser should reach devself 5 times, not ${called}`);
+    assert(oneBrowser.filter((r) => r.status === 429).length === 3, 'the other 3 should be refused');
+
+    called = 0;
+    const POST2 = createSignInHandler({ fetchImpl: slowWrong, now: () => 5_000_000, state: newLimiterState() });
+    const many = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        POST2(
+          new NextRequest('http://localhost:3000/api/auth/signin', {
+            method: 'POST',
+            body: JSON.stringify({ code: `race-b${i}` }),
+            headers: { 'content-type': 'application/json', cookie: `mosaico_client=race-browser-${String(i).padStart(10, '0')}` },
+          }),
+        ),
+      ),
+    );
+    assert(called === 7, `10 simultaneous wrong codes from 10 browsers should reach devself 7 times, not ${called}`);
+    assert(many.filter((r) => r.status === 429).length === 3, 'the rest should be refused');
+  } finally {
+    Object.assign(console, quiet);
+    if (env === undefined) delete process.env.DEVSELF_URL;
+    else process.env.DEVSELF_URL = env;
+  }
+
+  // The voice-agent routes refuse without a session, before touching Agora.
+  const { GET: token } = await import('../app/api/generate-agora-token/route');
+  const { POST: invite } = await import('../app/api/invite-agent/route');
+  const { POST: stop } = await import('../app/api/stop-conversation/route');
+  let agora = 0;
+  const saved = {
+    build: RtcTokenBuilder.buildTokenWithRtm,
+    session: Agent.prototype.createSession,
+    stop: AgoraClient.prototype.stopAgent,
+  };
+  RtcTokenBuilder.buildTokenWithRtm = (() => {
+    agora++;
+    return 'x';
+  }) as typeof RtcTokenBuilder.buildTokenWithRtm;
+  Agent.prototype.createSession = (() => {
+    agora++;
+    return { start: async () => 'x' };
+  }) as unknown as typeof Agent.prototype.createSession;
+  AgoraClient.prototype.stopAgent = (async () => {
+    agora++;
+  }) as typeof AgoraClient.prototype.stopAgent;
+  try {
+    const anon = [
+      await token(new NextRequest('http://localhost:3000/api/generate-agora-token?uid=1&channel=c')),
+      await invite(
+        new NextRequest('http://localhost:3000/api/invite-agent', {
+          method: 'POST',
+          body: JSON.stringify({ requester_id: '1', channel_name: 'c' }),
+        }),
+      ),
+      await stop(
+        new NextRequest('http://localhost:3000/api/stop-conversation', {
+          method: 'POST',
+          body: JSON.stringify({ agent_id: 'a' }),
+        }),
+      ),
+    ];
+    for (const res of anon) {
+      assert(res.status === 401 && (await getJson(res)).error === 'Sign in first.', 'a voice-agent route should answer 401 without a session');
+    }
+    assert(agora === 0, 'no Agora call should happen without a session');
+  } finally {
+    RtcTokenBuilder.buildTokenWithRtm = saved.build;
+    Agent.prototype.createSession = saved.session;
+    AgoraClient.prototype.stopAgent = saved.stop;
+  }
+}
+
+async function verifyDeviceProxy() {
+  const { createDeviceHandlers, normalizeDeviceState, readDeviceTwin } = await import('../lib/device/client');
+
+  // Normalisation: missing stays missing, unknown mood is calm, wrong types are dropped.
+  const raw = {
+    device: { online: true },
+    face: { mood: 'focus' },
+    environment: {
+      motion: { detected: true },
+      light: { percent: 61, raw: 2480 },
+      pose: 'lifted',
+      accel: { x: 0.1, y: 0, z: 0.98 },
+      heading: 212,
+    },
+    events: [{ seq: 4, type: 'lifted', at: 123 }],
+    view: 'face',
+    uptime: 99,
+  };
+  const n = normalizeDeviceState(raw);
+  assert(n, 'a device state should normalise');
+  assert(n.device.battery === null && n.device.operator === null, 'missing battery and operator should be unknown');
+  assert(n.face.mood === 'focus', 'a known mood should pass through');
+  assert(
+    JSON.stringify(Object.keys(n.environment).sort()) === JSON.stringify(['accel', 'heading', 'light', 'motion', 'pose']),
+    'present environment fields should pass through',
+  );
+  assert(!('raw' in (n.environment.light ?? {})), 'only contract fields should reach the twin');
+  const odd = normalizeDeviceState({ face: { mood: 'constructor' }, environment: { heading: '90', pose: 'flying', light: {} } });
+  assert(odd?.face.mood === 'calm', 'an unknown mood should be calm');
+  assert(odd && Object.keys(odd.environment).length === 0, 'wrong types should be dropped');
+  assert(normalizeDeviceState('nope') === null && normalizeDeviceState(null) === null, 'a non-object is not a state');
+
+  const env = { base: process.env.DEVICE_BASE_URL, mock: process.env.MOSAICO_MOCK };
+  const restore = () => {
+    if (env.base === undefined) delete process.env.DEVICE_BASE_URL;
+    else process.env.DEVICE_BASE_URL = env.base;
+    if (env.mock === undefined) delete process.env.MOSAICO_MOCK;
+    else process.env.MOSAICO_MOCK = env.mock;
+  };
+
+  const seen: { url: string; init?: RequestInit }[] = [];
+  let mode: 'ok' | 'down' = 'ok';
+  const fakeDevice = (async (url: string, init?: RequestInit) => {
+    seen.push({ url, init });
+    if (mode === 'down') throw new DOMException('timed out', 'TimeoutError');
+    if (url.endsWith('/api/lua/twin/state') || url.includes('/api/lua/twin/state?')) return Response.json(raw);
+    if (url.endsWith('/files/captures/latest.jpg')) {
+      return new Response(new Uint8Array([0xff, 0xd8, 0xff]), { headers: { 'content-type': 'image/jpeg' } });
+    }
+    if (url.endsWith('/api/lua/twin/face')) return new Response(null, { status: 204 });
+    if (url.endsWith('/api/lua/twin/view')) return new Response('<script>x</script>', { headers: { 'content-type': 'text/html' } });
+    if (url.endsWith('/api/lua/twin/clear')) return Response.json({ ok: false, error: 'ui job not running' }, { status: 503 });
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+
+  const { GET, POST } = createDeviceHandlers(fakeDevice);
+  const ctx = (path: string) => ({ params: Promise.resolve({ path: path.split('/') }) });
+  const req = (path: string, init: ConstructorParameters<typeof NextRequest>[1] = {}, session = true) =>
+    new NextRequest(`http://localhost:3000/api/device/${path}`, session ? withSession(init) : init);
+
+  try {
+    process.env.DEVICE_BASE_URL = 'http://device.test/';
+    delete process.env.MOSAICO_MOCK;
+
+    // The twin from the device.
+    const twin = await readDeviceTwin(fakeDevice);
+    assert(twin?.source === 'device', 'with a device the twin source should be "device"');
+    assert(twin.face.mood === 'focus' && twin.environment.heading === 212, 'the twin should carry the device state');
+    assert(twin.radar.nodes.length === 0 && twin.verdict === null, 'radar and verdict should not mix in mock values');
+    const failing = (async () => Response.json({ ok: false }, { status: 503 })) as typeof fetch;
+    assert((await readDeviceTwin(failing)) === null, 'a device error should give no twin (the route then serves the mock)');
+    mode = 'down';
+    assert((await readDeviceTwin(fakeDevice)) === null, 'a device that does not answer should give no twin');
+    mode = 'ok';
+
+    // Gating and the allowlist.
+    assert((await GET(req('state', {}, false), ctx('state'))).status === 401, 'the proxy should need a session');
+    const before = seen.length;
+    assert((await GET(req('files/secret'), ctx('files/secret'))).status === 404, 'routes outside the contract should be 404');
+    assert((await GET(req('x'), ctx('../../admin'))).status === 404, 'path tricks should be 404');
+    assert((await GET(req('constructor'), ctx('constructor'))).status === 404, 'inherited keys should not be routes');
+    assert((await GET(req('face'), ctx('face'))).status === 405, 'the wrong method should be 405');
+    assert(seen.length === before, 'refused requests should never reach the device');
+
+    // Forwarding: only the JSON body, with no cookies or credentials.
+    const face = await POST(
+      req('face', { method: 'POST', body: '{ "mood" : "alert" }', headers: { authorization: 'Bearer leak' } }),
+      ctx('face'),
+    );
+    const sent = seen[seen.length - 1];
+    assert(face.status === 204 && sent.url === 'http://device.test/api/lua/twin/face', 'POST face should reach the device');
+    assert(sent.init?.body === '{"mood":"alert"}', 'the JSON body should be forwarded as compact JSON');
+    const sentHeaders = new Headers(sent.init?.headers);
+    assert(!sentHeaders.has('cookie') && !sentHeaders.has('authorization'), 'no cookie or credential should reach the device');
+
+    const state = await GET(req('state?since=3&x=1'), ctx('state'));
+    assert(state.status === 200 && seen[seen.length - 1].url.endsWith('/api/lua/twin/state?since=3'), 'state should pass only ?since');
+    await GET(req('state?since=../x'), ctx('state'));
+    assert(seen[seen.length - 1].url.endsWith('/api/lua/twin/state'), 'a non-numeric since should not be forwarded');
+    const html = await POST(req('view', { method: 'POST', body: '{"view":"radar"}' }), ctx('view'));
+    assert(
+      html.headers.get('content-type') === 'application/octet-stream' && html.headers.get('x-content-type-options') === 'nosniff',
+      'an unexpected content type from the device should never be served as HTML',
+    );
+    const busy = await POST(req('clear', { method: 'POST' }), ctx('clear'));
+    assert(busy.status === 503, 'the device error status should pass through');
+    assert((await POST(req('voice/clip-3.wav', { method: 'POST' }), ctx('voice/clip-3.wav'))).status === 405, 'clips are GET only');
+    const clip = await GET(req('voice/clip-12.wav'), ctx('voice/clip-12.wav'));
+    assert(clip.status === 200 && seen[seen.length - 1].url === 'http://device.test/files/voice/clip-12.wav', 'a voice clip should be fetched from /files/voice');
+    assert((await GET(req('x'), ctx('voice/clip-1.wav/../../x'))).status === 404, 'only exact clip names should pass');
+    assert((await GET(req('x'), ctx('voice/notes.txt'))).status === 404, 'other files under voice/ should be 404');
+    const say = await POST(req('say', { method: 'POST', body: '{"url":"http://mac.local:8080/r.mp3"}' }), ctx('say'));
+    assert(say.status === 200 && seen[seen.length - 1].url === 'http://device.test/api/lua/twin/say', 'say should reach the device');
+    const jpeg = await GET(req('capture/latest'), ctx('capture/latest'));
+    assert(
+      jpeg.headers.get('content-type') === 'image/jpeg' && (await jpeg.arrayBuffer()).byteLength === 3,
+      'the capture JPEG should come through as bytes',
+    );
+    assert((await POST(req('face', { method: 'POST', body: '{nope' }), ctx('face'))).status === 400, 'a non-JSON body should be 400');
+    assert(
+      (await POST(req('radar', { method: 'POST', body: JSON.stringify({ pad: 'x'.repeat(17_000) }) }), ctx('radar'))).status === 413,
+      'a body over 16 KB should be 413',
+    );
+    assert(
+      (await POST(req('radar', { method: 'POST', body: JSON.stringify({ pad: '\u00e9'.repeat(9_000) }) }), ctx('radar'))).status === 413,
+      'the 16 KB limit should count bytes, not characters',
+    );
+    mode = 'down';
+    assert((await GET(req('ping'), ctx('ping'))).status === 502, 'a device that does not answer should be 502');
+    mode = 'ok';
+
+    // Mock mode: no network at all.
+    process.env.MOSAICO_MOCK = '1';
+    const calls = seen.length;
+    const mockState = await getJson(await GET(req('state'), ctx('state')));
+    assert(isMockFace(mockState), 'mock state should answer mock device parts');
+    assert((await POST(req('face', { method: 'POST', body: '{"mood":"calm"}' }), ctx('face'))).status === 204, 'mock posts should be 204');
+    assert((await POST(req('capture', { method: 'POST' }), ctx('capture'))).status === 503, 'mock capture should be 503');
+    assert((await readDeviceTwin(fakeDevice)) === null, 'mock mode should not read the device');
+    assert(seen.length === calls, 'mock mode should never call the device');
+  } finally {
+    restore();
+  }
+}
+
+function isMockFace(body: Record<string, unknown>) {
+  const face = body.face as { mood?: string } | undefined;
+  return typeof face?.mood === 'string' && typeof body.device === 'object';
+}
+
+async function verifyTeamRoutes() {
+  const { createTeamHandlers } = await import('../lib/team/devself');
+  const { createSession, SESSION_COOKIE: COOKIE, getSession } = await import('../lib/auth/session');
+
+  let answer: 'ok' | '401' | '403' | '429' | 'down' | '500' = 'ok';
+  const seen: { url: string; auth: string | null }[] = [];
+  const fakeDevself = (async (url: string, init?: RequestInit) => {
+    seen.push({ url, auth: new Headers(init?.headers).get('authorization') });
+    if (answer === 'down') throw new Error('network down');
+    if (answer !== 'ok') {
+      return Response.json({ error: 'x' }, { status: Number(answer), headers: answer === '429' ? { 'retry-after': '30' } : {} });
+    }
+    if (url.endsWith('/me')) {
+      return Response.json({
+        ok: true,
+        name: 'Alice',
+        projects: [
+          { id: 'p1', kind: 'hackathon', title: 'Mosaico', status: 'active', deadline: '2026-11-30', role: 'lead', repos: ['https://github.com/x/y'], progress: { done: 3 } },
+          { id: '', title: 'no id' },
+        ],
+      });
+    }
+    return Response.json({
+      ok: true,
+      configured: true,
+      reachable: true,
+      events: [
+        { date: '2026-11-27', title: 'Already over' },
+        { date: '2026-11-26', end: '2026-11-29', title: 'Still running' },
+        { date: '2026-12-05', what: 'Admin special', href: 'javascript:alert(1)' },
+        { date: '2026-11-29', title: 'Tomorrow', href: 'https://example.com/e' },
+        { date: 'soon', title: 'Bad date' },
+      ],
+    });
+  }) as typeof fetch;
+
+  const { projects, events } = createTeamHandlers({ fetchImpl: fakeDevself, now: () => new Date('2026-11-28T09:00:00Z') });
+  const sid = createSession('Alice', 'alice-code-123');
+  const signedIn = (path: string) =>
+    new NextRequest(`http://localhost:3000/api/team/${path}`, { headers: { cookie: `${COOKIE}=${sid}` } });
+  const env = { url: process.env.DEVSELF_URL, mock: process.env.MOSAICO_MOCK };
+  process.env.DEVSELF_URL = 'https://devself.test/';
+  delete process.env.MOSAICO_MOCK;
+
+  try {
+    assert((await projects(new NextRequest('http://localhost:3000/api/team/projects'))).status === 401, 'team routes should need a session');
+
+    const p = await projects(signedIn('projects'));
+    const pBody = await p.json();
+    assert(p.status === 200 && seen[0].url === 'https://devself.test/me', 'projects should come from devself /me');
+    assert(seen[0].auth === 'Bearer alice-code-123', "devself should be asked with the member's own code");
+    assert(pBody.projects.length === 1 && pBody.projects[0].title === 'Mosaico', 'only valid projects should pass');
+    assert(!('repos' in pBody.projects[0]) && !('progress' in pBody.projects[0]), 'only what the panel shows should pass');
+    assert(!JSON.stringify(pBody).includes('alice-code'), 'the code should never be returned');
+
+    const e = await events(signedIn('events'));
+    const titles = (await e.json()).events.map((x: { title: string }) => x.title);
+    assert(
+      JSON.stringify(titles) === JSON.stringify(['Still running', 'Tomorrow', 'Admin special']),
+      `events should be the coming ones, soonest first: got ${titles}`,
+    );
+
+    answer = '403';
+    const notTeam = await projects(signedIn('projects'));
+    assert(notTeam.status === 403 && /team members only/.test((await notTeam.json()).error), 'a devself 403 should say team members only');
+    answer = '429';
+    const busy = await events(signedIn('events'));
+    assert(busy.status === 429 && busy.headers.get('retry-after') === '30', 'a devself 429 should pass through');
+    answer = '500';
+    assert((await events(signedIn('events'))).status === 502, 'other devself errors should be 502');
+    answer = 'down';
+    assert((await events(signedIn('events'))).status === 502, 'devself being down should be 502');
+    answer = '401';
+    const revoked = await projects(signedIn('projects'));
+    assert(revoked.status === 401 && getSession(sid) === null, 'a code devself no longer accepts should end the session');
+
+    // Mock mode with no DEVSELF_URL: fixed data, no network. Neither set: 503.
+    const calls = seen.length;
+    const sid2 = createSession('Mock member', 'mock-member-code');
+    const mockReq = (path: string) =>
+      new NextRequest(`http://localhost:3000/api/team/${path}`, { headers: { cookie: `${COOKIE}=${sid2}` } });
+    delete process.env.DEVSELF_URL;
+    assert((await projects(mockReq('projects'))).status === 503, 'with no DEVSELF_URL and no mock mode it should be 503');
+    process.env.MOSAICO_MOCK = '1';
+    const mp = await (await projects(mockReq('projects'))).json();
+    const me = await (await events(mockReq('events'))).json();
+    assert(mp.projects.length > 0 && me.events.length > 0, 'mock mode should answer mock team data');
+    assert(me.events.every((x: { date: string }) => x.date > '2026-11-28'), 'mock events should be dated after today');
+    assert(seen.length === calls, 'mock mode should never call devself');
+  } finally {
+    if (env.url === undefined) delete process.env.DEVSELF_URL;
+    else process.env.DEVSELF_URL = env.url;
+    if (env.mock === undefined) delete process.env.MOSAICO_MOCK;
+    else process.env.MOSAICO_MOCK = env.mock;
+  }
+}
+
+async function verifyDeviceVoiceBridge() {
+  const { newVoiceEvents, encodeWav } = await import('../lib/device/voice');
+  const { createAudioHandlers } = await import('../lib/device/audio-routes');
+  const { putAudio, getAudio } = await import('../lib/device/audio-store');
+
+  // Events: the first poll only sets the cursor; later voice events are played in order.
+  const old = { uptime: 100, events: [{ seq: 3, type: 'voice', path: '/voice/clip-1.wav' }] };
+  const first = newVoiceEvents(old, null);
+  assert(first.clips.length === 0 && first.cursor.seq === 3, 'clips from before the call should not be played');
+  const next = newVoiceEvents(
+    {
+      uptime: 140,
+      events: [
+        { seq: 5, type: 'voice', path: '/voice/clip-3.wav' },
+        { seq: 4, type: 'voice', path: '/voice/clip-2.wav' },
+        { seq: 6, type: 'lifted' },
+        { seq: 7, type: 'voice', path: '/files/../secret.wav' },
+      ],
+    },
+    first.cursor,
+  );
+  assert(
+    JSON.stringify(next.clips) === JSON.stringify(['/voice/clip-2.wav', '/voice/clip-3.wav']),
+    `new voice clips should play in order, and odd paths never: got ${next.clips}`,
+  );
+  assert(next.cursor.seq === 7, 'the cursor should move past every event seen');
+  const rebooted = newVoiceEvents({ uptime: 5, events: [{ seq: 1, type: 'voice', path: '/voice/clip-1.wav' }] }, next.cursor);
+  assert(
+    rebooted.clips.length === 1 && rebooted.cursor.seq === 1,
+    'after a device restart (lower uptime) its new events should still play',
+  );
+  assert(newVoiceEvents({}, next.cursor).clips.length === 0, 'no events means no clips');
+
+  // WAV: mono 16-bit PCM, downsampled 48 kHz -> 16 kHz.
+  const tone = new Float32Array(4800).map((_, i) => Math.sin(i / 10) * 0.5);
+  const wav = encodeWav([tone.subarray(0, 2400), tone.subarray(2400)], 48000);
+  const view = new DataView(wav.buffer);
+  const tag = (at: number) => String.fromCharCode(...wav.subarray(at, at + 4));
+  assert(tag(0) === 'RIFF' && tag(8) === 'WAVE' && tag(12) === 'fmt ' && tag(36) === 'data', 'the WAV header should be valid');
+  assert(view.getUint16(22, true) === 1 && view.getUint32(24, true) === 16000, 'the WAV should be mono at 16 kHz');
+  assert(view.getUint32(40, true) === 1600 * 2 && wav.byteLength === 44 + 3200, '0.1 s at 16 kHz should be 1600 samples');
+  const silent = encodeWav([new Float32Array(0)], 48000);
+  assert(silent.byteLength === 44, 'no audio should give an empty but valid WAV');
+
+  // Audio routes.
+  const env = { base: process.env.DEVICE_BASE_URL, mock: process.env.MOSAICO_MOCK, lan: process.env.MOSAICO_LAN_URL };
+  const said: { url: string; body: string }[] = [];
+  const fakeDevice = (async (url: string, init?: RequestInit) => {
+    said.push({ url, body: String(init?.body) });
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const { POST, GET } = createAudioHandlers(fakeDevice);
+  const upload = (body: BodyInit, type = 'audio/wav', session = true) =>
+    POST(
+      new NextRequest('http://localhost:3000/api/device/audio', {
+        method: 'POST',
+        body,
+        ...(session ? withSession({ headers: { 'content-type': type } }) : { headers: { 'content-type': type } }),
+      }),
+    );
+  const fetchAudio = (file: string) =>
+    GET(new NextRequest(`http://localhost:3000/api/device/audio/${file}`), { params: Promise.resolve({ file }) });
+
+  try {
+    process.env.DEVICE_BASE_URL = 'http://device.test';
+    process.env.MOSAICO_LAN_URL = 'http://192.168.43.10:3000/';
+    delete process.env.MOSAICO_MOCK;
+
+    assert((await upload(wav as BodyInit, 'audio/wav', false)).status === 401, 'uploading should need a session');
+    assert((await upload('hello', 'text/plain')).status === 415, 'only audio/wav should be accepted');
+    assert((await upload('not a wav file at all, not even close to one'.repeat(2))).status === 415, 'a body that is not WAV should be refused');
+    assert((await upload(new Uint8Array(3 * 1024 * 1024 + 1) as BodyInit)).status === 413, 'over 3 MB should be refused');
+
+    const res = await upload(wav as BodyInit);
+    const body = await getJson(res);
+    assert(res.status === 200 && body.sent === true, 'a WAV upload should be stored and sent to the device');
+    assert(
+      body.url === `http://192.168.43.10:3000/api/device/audio/${body.id}.wav`,
+      'the device should be given the reply at the Mac address on the shared network',
+    );
+    assert(said.length === 1 && said[0].url === 'http://device.test/api/lua/twin/say', 'the device should be told to say it');
+    assert(JSON.parse(said[0].body).url === body.url, 'say should carry the reply URL');
+    assert(String(body.id).length === 22, 'the id should be 128 random bits');
+
+    const got = await fetchAudio(`${body.id}.wav`);
+    assert(
+      got.status === 200 && got.headers.get('content-type') === 'audio/wav' && (await got.arrayBuffer()).byteLength === wav.byteLength,
+      'the device should be able to fetch the reply without a session',
+    );
+    assert((await fetchAudio('AAAAAAAAAAAAAAAAAAAAAA.wav')).status === 404, 'an unknown id should be 404');
+    assert((await fetchAudio('../../etc.wav')).status === 404, 'a malformed id should be 404');
+    assert((await fetchAudio(`${body.id}.mp3`)).status === 404, 'only .wav should be served');
+
+    const expiring = putAudio(new Uint8Array([1]), 0);
+    assert(getAudio(expiring, 1000) !== null && getAudio(expiring, 5 * 60 * 1000 + 1) === null, 'a reply should expire after 5 minutes');
+
+    delete process.env.MOSAICO_LAN_URL;
+    const noLan = await getJson(await upload(wav as BodyInit));
+    assert(noLan.sent === false && noLan.url === null && said.length === 1, 'without MOSAICO_LAN_URL the device is not told');
+    process.env.MOSAICO_LAN_URL = 'http://192.168.43.10:3000';
+    process.env.MOSAICO_MOCK = '1';
+    const mock = await getJson(await upload(wav as BodyInit));
+    assert(mock.sent === false && said.length === 1, 'mock mode should never call the device');
+  } finally {
+    for (const [k, v] of [['DEVICE_BASE_URL', env.base], ['MOSAICO_MOCK', env.mock], ['MOSAICO_LAN_URL', env.lan]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 }
 
@@ -567,7 +1349,15 @@ async function verifyBarcodeLookup() {
 
 async function main() {
   await verifyBarcodeLookup();
+  await verifyDeviceVoiceBridge();
+  await verifyTeamRoutes();
+  await verifyDeviceProxy();
+  await verifySignInRaceAndGates();
+  await verifySignIn();
+  await verifyFaceMoods();
+  await verifyRadarPlacement();
   await verifyHealthRoute();
+  await verifyTwinRouteAndEnvironmentRows();
   await verifyGenerateAgoraTokenRoute();
   await verifyGenerateAgoraTokenReplacesZeroUid();
   await verifyChatCompletionsMissingEnv();

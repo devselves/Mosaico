@@ -59,6 +59,9 @@ The single picture of the device that every screen draws. TypeScript source of t
 Rules:
 - **The environment and radar fields are owned by the device lane and will change.** The UI renders what is present and skips what is missing; a missing field is not an error.
 - **Radar `id` is a short label, never the raw Bluetooth address.** The angle is for drawing only: BLE gives no bearing.
+- **Radar drawing, the same everywhere** (panvim, device, web): `angle` in degrees, 0 at the top, clockwise; distance from the centre = clamp((−30 − rssi) / 70, 0.06, 1) of the outer radius (reapan's formula), so the −50, −70 and −90 dBm rings sit at 0.29, 0.57 and 0.86.
+- **A field the device cannot read is missing, not null.** The device's JSON encoder drops nil values, so `device.battery` (no battery reading in Lua) and any sensor that failed are absent. Treat missing as unknown (`typeof x === 'number'`), and normalise in the server proxy (#9).
+- `environment.heading` is the compass heading in degrees (0 = magnetic north, clockwise), tilt-compensated; it is only trustworthy after a calibration spin (`POST /api/lua/twin/calibrate`), and `compass.calibration` says whether one was done.
 - **A food result reports what the product data and the label say.** Never "this is halal" or "this is healthy"; show the halal text or logo the label carries, and the numbers.
 
 ## 2. Face moods
@@ -105,7 +108,13 @@ One long-running Lua job on the ESP-Mosaico, using the firmware's `http_server` 
 | `POST /api/lua/twin/radar` | `{ "rings": [...], "nodes": [...] }` | `204`; nodes beyond about 2 KB of JSON are dropped |
 | `POST /api/lua/twin/verdict` | a `Verdict` | `204`; shown for 30 s (face, kcal, LEDs) |
 | `POST /api/lua/twin/clear` | `{}` | `204`; clears the shown result |
+| `POST /api/lua/twin/say` | `{ "url": "http://<mac>:<port>/....mp3", "volume"?: 0-100 }` | `204`; the device plays the audio from that URL (MP3, AAC or WAV; it fetches it itself, so the URL must be reachable on the shared network); the face shows `busy` while it plays |
+| `POST /api/lua/twin/calibrate` | `{ "seconds"?: 5-60 }` | `204`; turn the device slowly through every direction for that long (default 20 s); the result is saved on the device |
 | `POST /api/lua/twin/capture` | `{ "width"?: 320-1280 }` | `{ ok, path, bytes, width, height }`, about 4.4 s at the default 1280 wide, 2.6 s at 640; then fetch the JPEG with `GET /files/captures/latest.jpg` (the Lua HTTP server cuts binary bodies, the file API does not) |
+
+**Voice (push to talk):** pressing the left touch key records up to 6 s at 16 kHz mono and adds an event `{ type: "voice", path: "/voice/clip-<n>.wav" }`; fetch the clip with `GET /files/voice/clip-<n>.wav`. The web app publishes it into the live Agora call, records the agent's spoken reply, serves it on the shared network and sends it back with `POST /say`. Native Agora on the board is not possible (see [plan.md](../plan.md), design choices).
+
+**When to scan:** pose is estimated physically on the device (`lib/pose.lua`): gravity is tracked by fusing gyroscope and accelerometer, gravity is subtracted to get the true acceleration, and the vertical part is integrated into speed and height during each motion, reset at every rest. `lifted` therefore means the device actually rose about 3 cm or more, moved up faster than 0.12 m/s, or tilted 15 degrees or more while moving; a tap gives `moving` then `placed` and never `lifted`. Capture on `lifted`. Other events: `moving`, `placed`, `still`, and `dropped` (free fall, then an impact). `environment` also carries `tilt` (degrees from the resting attitude), `vz` (m/s) and `height` (m, the last motion's net rise).
 
 `503` with `{ ok: false, error }` means the UI job or the camera is not available. The device has no HTTP client, so it never calls the web app; the web app polls `state` (keeping the last `seq` it saw) and acts on its `events`. The device's own web UI has no login, so no secret, token or member code is ever sent to it. Verified behaviour and gotchas: [device.md](device.md#verified-on-our-unit-2026-11-28).
 
@@ -196,6 +205,7 @@ A checker on the Mac (device lane builds it, in `server/`) reads the owner's Sek
 }
 ```
 
+- A real report on the 5 sample texts (no personal notes) is in [examples/claimcheck-report.json](examples/claimcheck-report.json): use it as the mock for the UI. Items also carry `evidenceFound` (how many reviews the search returned) and, per evidence, `doiUrl` when there is a DOI; europepmc.org pages refuse scripts (403) but open in a browser.
 - Evidence comes from Europe PMC searches (systematic reviews, meta-analyses, guidelines first). Every citation must be one the search returned; the checker drops any other, so a model cannot invent a source.
 - Wording in the UI: "research supports", "research disagrees", "mixed evidence", "not enough evidence". Never "fake", "false" or "misinformation" about a person's note.
 - Only claim text goes to Claude and only search terms go to Europe PMC. It runs when the owner asks, or on a schedule the owner turns on; the report is the owner's alone.

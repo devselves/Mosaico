@@ -84,6 +84,10 @@ The twin (`device/skills/mosaico_twin`) runs on the board, started at boot by th
 | LEDs (WS2812 on GPIO 38, 6 LEDs) | the strip opens without error; colours not yet seen |
 | Face, result and radar on the screen | the routes accept them and the state reflects them; **not yet seen on the screen** |
 | Empty Lua tables in JSON | encode as `{}`, so the twin omits `events` when there are none |
+| Gyroscope | 65.536 counts per °/s; at rest 0.1 to 0.3 °/s; a pick-up 36 to 260 °/s, which is what detects gentle lifts |
+| Microphone (Lua `audio`) | records 16 kHz mono WAV while the twin runs (3 s = 96 KB); the level never drops below about 2600 RMS, so expect a noise floor; speech not yet checked |
+| Speaker (Lua `audio.player`) | plays an MP3 that it fetches itself from the Mac over HTTP; the voice job's `POST /say` works, with the busy face while it speaks |
+| Agora on the board | not possible: Agora's ESP32 IoT SDK is closed libraries for esp32, esp32s2 and esp32s3 only (IDF 4.4) |
 
 Gotchas from the firmware source (not tried): a single click of the AI button stops the Lua job that holds the screen; `print` output goes to the job log, not to `/ws/logs`; Lua has no battery reading (the fuel gauge module is off); BLE is not available to Lua; at most 4 async Lua jobs, 64 KB per script.
 

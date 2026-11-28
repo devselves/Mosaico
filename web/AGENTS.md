@@ -61,7 +61,8 @@ The sections below (Start Here, Patterns, Anti-Patterns, etc.) remain the canoni
 - `app/api/stop-conversation/route.ts`: stops the agent session.
 - `app/api/health/route.ts`: config health check (`200` ok, `503` misconfigured); never returns env values.
 - `app/api/chat/completions/route.ts`: optional OpenAI-compatible SSE proxy for a custom LLM (not wired by default).
-- `components/LandingPage.tsx`: session bootstrap, RTM setup, provider wiring, and conversation lifecycle.
+- `components/LandingPage.tsx`: Mosaico command-centre shell (header, voice area, Twin/Diet/Activity/Orbit panels), session bootstrap, RTM setup, provider wiring, and conversation lifecycle.
+- `components/CommandCentrePanel.tsx`: titled panel frame for the command centre.
 - `components/ConversationComponent.tsx`: RTC join, mic publication, `AgoraVoiceAI` init, transcript state, and renewals.
 - `components/QuickstartConversationLayout.tsx`: in-call header, transcript rail, and controls dock.
 - `components/QuickstartPipelineMetrics.tsx`: per-stage latency chips from `AGENT_METRICS`.
@@ -72,13 +73,23 @@ The sections below (Start Here, Patterns, Anti-Patterns, etc.) remain the canoni
 - `env.local.example`: local environment template.
 - `scripts/verify-api-contracts.ts`: route contract verification.
 
-### ScamSOS additions
+### Mosaico additions
 
-This quickstart is the base of ScamSOS (see `../plan.md`). Its own contracts live in `../docs/contracts.md`; read it before touching the twin, the device bridge or sign-in.
+This quickstart is the base of Mosaico, a diet and health companion (see `../plan.md`). Its own contracts live in `../docs/contracts.md`; read it before touching the twin, the device bridge or sign-in.
 
 - `lib/twin/types.ts`: the twin state shared with the ESP-Mosaico. Environment and radar fields are optional and owned by the device lane.
 - `lib/twin/mock.ts`: mock twin state, so the app runs without the device.
-- `app/api/twin/route.ts`: `GET /api/twin`, mock only for now.
+- `app/api/twin/route.ts`: `GET /api/twin`, from the device when `DEVICE_BASE_URL` is set and it answers within 2 s (`source: "device"`, empty radar, no verdict), else the mock.
+- `lib/device/client.ts` + `app/api/device/[...path]/route.ts`: members-only proxy to the device's Lua app. Only the contract's routes are allowed (section 4, plus `voice/clip-<n>.wav`). It forwards only the JSON body (16 KB cap), never cookies or credentials, and its timeouts are 2 s (10 s for capture and files). `normalizeDeviceState` drops wrong types and treats missing as unknown. With `MOSAICO_MOCK=1` or no `DEVICE_BASE_URL` it makes no network calls.
+- `lib/auth/session.ts` + `lib/auth/signin.ts` + `app/api/auth/*`: devself member sign-in. The whole app is behind it; call `requireSession(request)` first in every member route. Sign-in limits protect devself's shared lockout; see `docs/ai/L1/08_security.md`. Never log or return the member code.
+- `components/SignInCard.tsx`: what `app/page.tsx` shows without a session.
+- `lib/team/devself.ts` + `app/api/team/{projects,events}`: the member's devself projects (`/me`) and coming events (`/events`), read with the session's own code. A devself `401` ends the session; `403` means not on the team. Only the fields the panel shows are passed on.
+- `components/useDeviceVoiceBridge.ts` + `lib/device/voice.ts` + `lib/device/audio-routes.ts` + `lib/device/audio-store.ts` + `app/api/device/audio/*`: push-to-talk on the Mosaico (#44). During a call the tab polls device `state` and publishes each new `voice` clip into the call as the user's audio (a buffer track; the browser mic is paused with `setEnabled` and restored). It records the agent's spoken reply as 16 kHz WAV, uploads it, and the server tells the device to `say` it from `MOSAICO_LAN_URL`. Reply audio is readable without a session only by its 128-bit id, for 5 minutes. It does nothing without a real device.
+- `components/TeamPanel.tsx`: the Team panel under Orbit. It loads projects and coming events once on mount; a `403` shows "team members only", and a `401` reloads into the sign-in card.
+- `lib/twin/format.ts`: `environmentRows`, which turns whatever environment fields are present into display rows and skips missing or partial ones.
+- `components/TwinPanel.tsx`: polls `GET /api/twin` every 2 s and renders device status, environment, nearby devices and the last verdict; keeps the last state when a poll fails.
+- `lib/twin/radar.ts` + `components/TwinRadar.tsx`: the radar in the Twin panel. Nodes and rings are placed by reapan's formula, shared with the device and panvim (`radarFraction`: clamp((−30 − rssi) / 70, 0.06, 1), contracts section 1); the angle is 0 at the top, clockwise, for drawing only, with no compass marks.
+- `lib/twin/face.ts` + `components/TwinFace.tsx`: the PandAI face, a canvas port of the device's `device/skills/mosaico_twin/scripts/lib/face.lua`. Keep `FACE_MOODS` in step with that file. The mood comes from `twin.face.mood`, and changes ease over 400 ms.
 - `app/api/food/barcode/[code]/route.ts` + `lib/food/barcode.ts`: `GET /api/food/barcode/<code>`, Open Food Facts lookup mapped to `FoodItem`. It caches in memory (hits 24 h, misses 1 h, `X-Cache` header), stays under 90 calls a minute (`503` + `Retry-After`), and with `MOSAICO_MOCK=1` makes no network calls (only the mock product's barcode is found).
 - New env vars (`MOSAICO_MOCK`, `DEVICE_BASE_URL`, `DEVSELF_URL`, `ANTHROPIC_API_KEY`) are server-side only and are listed in `env.local.example`.
 

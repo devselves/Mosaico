@@ -35,6 +35,43 @@ def main() -> None:
     assert "kcalPer100g" not in got and "kcalPerServing" not in got
     # A sugar line mentioning calories elsewhere must not be taken as energy without numbers.
     check(["Low calorie snack"], {"read": "none"})
+    # A real can (docs/images/food/food-05-nescafe-can-label.jpg): OCR splits the table into cells and
+    # mangles the row label. Boxes are (x, y, w, h) as SekerinShotto gives them.
+    boxed = [
+        ("( SERVING SIZE: 240ml", (0.313, 0.202, 0.147, 0.024)),
+        ("SETIAP HOANGAN/", (0.414, 0.245, 0.106, 0.023)),
+        ("37", (0.380, 0.276, 0.027, 0.017)),
+        ("Teragy (nergy (kcal)", (0.221, 0.279, 0.092, 0.016)),
+        ("89", (0.457, 0.282, 0.027, 0.017)),
+        ("Peraga (Energy k.J", (0.221, 0.293, 0.083, 0.018)),
+        ("155", (0.374, 0.295, 0.037, 0.016)),
+        ("373", (0.450, 0.299, 0.039, 0.019)),
+        ("Bermak, Fat kg)", (0.217, 0.311, 0.062, 0.016)),
+        ("0,8", (0.372, 0.311, 0.035, 0.017)),
+    ]
+    got = nutrition.parse_boxed(boxed)
+    assert got["kcalPer100g"] == 37 and got["kcalPerServing"] == 89, got
+    assert got["servingSize"] == "240 ml" and got["read"] == "label-table" and got["consistent"] is True, got
+    # Only the kJ row read: converted.
+    no_kcal = [b for b in boxed if b[0] not in ("37", "89", "Teragy (nergy (kcal)")]
+    got = nutrition.parse_boxed(no_kcal)
+    assert got["kcalPer100g"] == 37 and got["kcalPerServing"] == 89, got
+    # The full-size photo: OCR read "89" as "₴9" and the kJ label as "eneg nery kJ".
+    full = [
+        ("Teraga/ Enery (kcal)", (0.220, 0.276, 0.095, 0.021)),
+        ("37", (0.380, 0.278, 0.027, 0.016)),
+        ("₴9", (0.459, 0.282, 0.027, 0.017)),
+        ("eneg nery kJ", (0.220, 0.289, 0.086, 0.027)),
+        ("155", (0.374, 0.295, 0.037, 0.016)),
+        ("373", (0.452, 0.299, 0.039, 0.019)),
+        ("( SERVING SIZE: 240ml", (0.313, 0.202, 0.147, 0.024)),
+    ]
+    got = nutrition.parse_boxed(full)
+    assert got["kcalPer100g"] == 37 and got["kcalPerServing"] == 89 and got["kcalMatchesKj"] is True, got
+    assert got["consistent"] is True, got
+    # A wrong column pairing is flagged, not hidden.
+    bad = [b if b[0] != "89" else ("189", b[1]) for b in boxed]
+    assert nutrition.parse_boxed(bad)["consistent"] is False
     print("nutrition: all checks passed")
 
 

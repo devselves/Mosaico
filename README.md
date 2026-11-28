@@ -9,6 +9,7 @@ Status: the web app in `web/` is the Agora Next.js quickstart with a mock twin r
 - [docs/onboarding.md](docs/onboarding.md): start here: lanes, setup from a clean clone, how we work
 - [docs/contracts.md](docs/contracts.md): the twin state, the API routes and the device routes both lanes build against
 - [plan.md](plan.md): the idea, architecture, phases, risks and open questions
+- [docs/demo-foods.md](docs/demo-foods.md): real food items for the diet demo, with what the label says and what the tools read
 - [docs/sketches.md](docs/sketches.md): the notebook sketches and reference screenshots the plan came from
 - [docs/device.md](docs/device.md): what the ESP-Mosaico and its ESP-Claw firmware expose
 

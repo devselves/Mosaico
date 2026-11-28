@@ -77,7 +77,7 @@ The twin (`device/skills/mosaico_twin`) runs on the board, started at boot by th
 | Two async jobs (HTTP, UI) with named queues | yes; an 8 × 4096-byte queue was not created (memory), 4 × 2048 is |
 | IMU (`imu.new({device = "imu_sensor"})`) | raw counts, 16384 per g; at rest z = 0.999 g, magnitude spread 0.0045 g over 9 s |
 | Pose events | lifted, moving, placed and still were reported while the board was handled; not yet timed |
-| Camera | sensor gives 1280×720 UYVY; resize to 640×360 and convert to JPEG in Lua: 35 KB, about 3.1 s per capture |
+| Camera | sensor gives 1280×720 UYVY, converted to JPEG in Lua: full size 115 KB in about 4.4 s (the default, barcodes need it); 640×360 31 KB in about 2.6 s (`{"width": 640}`) |
 | Lua HTTP server and binary data | **binary bodies are cut at the first NUL byte**: a JPEG came back as 4 bytes. The twin saves the JPEG to `/nand/captures/latest.jpg` and the Mac fetches it with `GET /files/captures/latest.jpg` |
 | Light sensor (GPIO 46) | the ESP32-S31 rejects `ATTEN_DB_12`, so the default is used. Raw 0 under bright light, so the channel is taken as inverted (percent = (2196 − raw) / 2196); not yet checked by covering it |
 | PIR (GPIO 5) | reads; not yet checked by waving at it |

@@ -1,0 +1,38 @@
+# server/
+
+The local media processor: reads images and audio on this Mac with SekerinShotto's extractor and answers over HTTP on localhost. Contract: [docs/contracts.md](../docs/contracts.md), section 7.
+
+| File | What |
+|---|---|
+| `processor.py` | the HTTP service: `GET /v1/health`, `POST /v1/image`, `POST /v1/audio` |
+| `nutrition.py` | reads kcal and serving size from nutrition label text (Malay and English labels) |
+| `tests/test_nutrition.py` | parser checks, standard Python |
+| `tests/test_processor.py` | end to end: starts the service, sends a rendered label and a rendered EAN-13 barcode, checks auth and clean-up |
+
+## Run
+
+It needs SekerinShotto installed as a uv tool (`uv tool install --editable '.[speech]'` in that repository), because it runs in that environment, which has the Apple Vision bindings and the Malay Whisper model. SekerinShotto is private, so only the Mac that has it can run this; everyone else uses the web app's mock mode.
+
+```bash
+export PROCESSOR_TOKEN=$(python3 -c "import secrets; print(secrets.token_urlsafe(24))")   # also put it in web/.env.local
+~/.local/share/uv/tools/sekerinshotto/bin/python server/processor.py          # http://127.0.0.1:8787
+python3 server/tests/test_nutrition.py
+~/.local/share/uv/tools/sekerinshotto/bin/python server/tests/test_processor.py
+```
+
+## What it promises
+
+- Listens on 127.0.0.1 only, answers only requests with `Authorization: Bearer $PROCESSOR_TOKEN` and a localhost `Host` header, and never answers CORS preflights, so a web page in a browser cannot reach it.
+- Stateless: each upload goes to a private temporary folder that is deleted when the request ends. Nothing is written to SekerinShotto's vault. It makes no network calls of its own.
+- One heavy job at a time.
+
+## Measured on this Mac (2026-11-28)
+
+| Input | Result | Time |
+|---|---|---|
+| Rendered nutrition label (PNG) | kcal 430 per 100 g, 120 per serving, serving 28 g | about 0.4 s (1.5 s on the first call) |
+| Rendered EAN-13 barcode | the 13 digits | under 1 s |
+| Device camera photo, no text | `status: empty` | 0.4 s |
+| Spoken note (macOS `say`, 3 s) | "I had nasi lemak and taterik for breakfast." | 10.6 s: the speech model loads on every request |
+
+Not tried yet: a real product photographed by the device camera. A barcode read by OCR or Vision can still be wrong, so the web app should show the product it found and let the person correct it.

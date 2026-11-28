@@ -105,7 +105,7 @@ One long-running Lua job on the ESP-Mosaico, using the firmware's `http_server` 
 | `POST /api/lua/twin/radar` | `{ "rings": [...], "nodes": [...] }` | `204`; nodes beyond about 2 KB of JSON are dropped |
 | `POST /api/lua/twin/verdict` | a `Verdict` | `204`; shown for 30 s (face, kcal, LEDs) |
 | `POST /api/lua/twin/clear` | `{}` | `204`; clears the shown result |
-| `POST /api/lua/twin/capture` | `{}` | `{ ok, path, bytes, width, height }`, about 3 s; then fetch the JPEG with `GET /files/captures/latest.jpg` (the Lua HTTP server cuts binary bodies, the file API does not) |
+| `POST /api/lua/twin/capture` | `{ "width"?: 320-1280 }` | `{ ok, path, bytes, width, height }`, about 4.4 s at the default 1280 wide, 2.6 s at 640; then fetch the JPEG with `GET /files/captures/latest.jpg` (the Lua HTTP server cuts binary bodies, the file API does not) |
 
 `503` with `{ ok: false, error }` means the UI job or the camera is not available. The device has no HTTP client, so it never calls the web app; the web app polls `state` (keeping the last `seq` it saw) and acts on its `events`. The device's own web UI has no login, so no secret, token or member code is ever sent to it. Verified behaviour and gotchas: [device.md](device.md#verified-on-our-unit-2026-11-28).
 
@@ -143,8 +143,10 @@ Daily totals (kcal in) come from summing entries per local day (Asia/Kuala_Lumpu
 | Route | Body | Returns |
 |---|---|---|
 | `GET /v1/health` | | `{ ok, ocr, speech }` |
-| `POST /v1/image` | image bytes (`image/jpeg`, `image/png`) | `{ text, lines, barcodes: [{ type, payload }], urls, nutrition: { kcalPerServing?, kcalPer100g?, servingSize? }, elapsedMs }` |
-| `POST /v1/audio` | audio bytes | `{ transcript, segments: [{ t, text }], model, elapsedMs }` |
+| `POST /v1/image` | image bytes (`image/jpeg`, `image/png`, `image/heic`), up to 20 MB | `{ status: ok \| empty, width, height, text, lines: [{ text, conf }], barcodes: [{ symbology, kind, payload }], urls: [{ url, domain }], nutrition: { read: label \| none, kcalPerServing?, kcalPer100g?, servingSize?, energyLine? }, secretsRemoved, elapsedMs }`; `symbology` is for example `EAN13` or `QR`; `422` for a file it cannot open |
+| `POST /v1/audio` | audio bytes (wav, mp3, m4a, aac, ogg, webm), up to 25 MB | `{ transcript, segments: [{ t, text }], model, skipped?, elapsedMs }`; about 10 s per request |
+
+`401` without the token, `403` for a non-localhost `Host`, `415` for another content type, `413` when too large.
 
 When `PROCESSOR_URL` is empty or `MOSAICO_MOCK=1`, the web app uses fixed mock results.
 

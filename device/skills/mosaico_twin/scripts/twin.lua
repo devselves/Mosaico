@@ -61,7 +61,7 @@ end
 local CAPTURE_DIR = "/nand/captures"
 local CAPTURE_FILE = CAPTURE_DIR .. "/latest.jpg"
 
-local function capture()
+local function capture(width)
   local ok_cam, camera = pcall(require, "camera")
   local ok_img, image = pcall(require, "image")
   if not ok_cam or not ok_img then return nil, "camera or image module missing" end
@@ -76,7 +76,8 @@ local function capture()
     local frame <close> = camera.get_frame(3000)
     if not frame then error("no frame") end
     local src = frame:info()
-    local small <close> = image.resize(frame, { width = 640, height = math.floor(640 * src.height / src.width) })
+    local w = math.min(src.width, width or src.width)
+    local small <close> = image.resize(frame, { width = w, height = math.floor(w * src.height / src.width) })
     local jpeg <close> = image.convert(small, image.JPEG)
     pcall(require("storage").mkdir, CAPTURE_DIR)
     image.save_file(CAPTURE_FILE, jpeg)
@@ -142,9 +143,13 @@ app:post("/clear", function(_req)
   return sent_or_busy(send({ cmd = "clear" }))
 end)
 
+-- Body { width? } (320-1280, default the sensor's full width; barcodes need the detail).
 -- Returns where the JPEG was saved; fetch it with GET /files/captures/latest.jpg (binary-safe).
-app:post("/capture", function(_req)
-  local bytes, info = capture()
+app:post("/capture", function(req)
+  local data = body_json(req) or {}
+  local width = tonumber(data.width)
+  if width then width = math.max(320, math.min(1280, math.floor(width))) end
+  local bytes, info = capture(width)
   if not bytes then return { json = { ok = false, error = info }, status = 503 } end
   info.ok, info.bytes, info.path = true, bytes, "/captures/latest.jpg"
   info.at = system.millis()

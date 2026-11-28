@@ -155,7 +155,14 @@ Daily totals (kcal in) come from summing entries per local day (Asia/Kuala_Lumpu
 | `POST /v1/image` | image bytes (`image/jpeg`, `image/png`, `image/heic`), up to 20 MB | `{ status: ok \| empty, width, height, text, lines: [{ text, conf }], barcodes: [{ symbology, kind, payload }], urls: [{ url, domain }], nutrition: { read: label \| none, kcalPerServing?, kcalPer100g?, servingSize?, energyLine? }, secretsRemoved, elapsedMs }`; `symbology` is for example `EAN13` or `QR`; `422` for a file it cannot open |
 | `POST /v1/audio` | audio bytes (wav, mp3, m4a, aac, ogg, webm), up to 25 MB | `{ transcript, segments: [{ t, text }], model, skipped?, elapsedMs }`; about 10 s per request |
 
-`401` without the token, `403` for a non-localhost `Host`, `415` for another content type, `413` when too large.
+| `POST /v1/food-photo` | image bytes (`image/jpeg`, `image/png`), up to 8 MB | `{ isFood, dish, items, kcalLow, kcalHigh, portion, confidence, estimate: true, source: "claude-vision", leftThisMac: true, elapsedMs }`, or `{ isFood: false }`; about 7 to 10 s |
+| `POST /v1/ask` | `{ "prompt": string, "system"?: string }` (JSON, each up to 12 000 characters) | `{ text, leftThisMac: true, elapsedMs }`; about 4 to 5 s |
+
+`401` without the token, `403` for a non-localhost `Host`, `415` for another content type, `413` when too large, `502` when Claude fails.
+
+**No Anthropic API key is used.** `/v1/food-photo` and `/v1/ask` run Claude (Haiku 5.5) through Claude Code on this Mac (`claude -p`, signed in on the owner's account). They are the only processor routes whose input leaves the Mac, and they say so with `leftThisMac: true`: get the person's consent before sending a photo, and send only aggregates (no coordinates, no images) to `/v1/ask`. Use `/v1/ask` for meal suggestions (#31) and as the model behind the voice agent's tools (#8): at 4 to 5 s a reply it is slow for live voice, so keep prompts short. A food photo result is always an estimate: show the range.
+
+**Talking to the device without the web app:** `server/talk.py` answers taps directly (clip, Whisper, optional camera look, `/v1/ask`, macOS speech, `POST /say`). Run either it or the Agora bridge (#44), not both.
 
 When `PROCESSOR_URL` is empty or `MOSAICO_MOCK=1`, the web app uses fixed mock results.
 

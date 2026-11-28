@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Talk to the Mosaico directly: tap the screen, speak, and it answers from its own speaker.
+
+No browser and no Agora call needed. This runs on the Mac and does the thinking:
+
+  tap on the device -> 5 s clip -> Whisper here (processor /v1/audio)
+    -> if you asked about what it sees ("what is this", "scan", "how many calories is this"):
+         device camera -> barcode or label here (/v1/image) -> Open Food Facts, else Claude names the food (/v1/food-photo)
+    -> Claude writes one or two spoken sentences (/v1/ask, Claude Code on this Mac)
+    -> macOS `say` -> MP3 -> the device fetches and plays it (POST /api/lua/twin/say)
+
+Expect roughly 20 s per turn: the speech model loads on every clip. Run either this or the web app's Agora
+bridge, not both, or the device gets two answers. What leaves the Mac: the transcript and, for food photos,
+the photo go to Anthropic through Claude Code; a barcode number goes to Open Food Facts.
+
+    MOSAICO_URL=http://<device> MOSAICO_LAN_URL=http://<this mac>:8791 \\
+    PROCESSOR_URL=http://127.0.0.1:8787 PROCESSOR_TOKEN=... python3 server/talk.py
+"""
+
+from __future__ import annotations
+
+import functools
+import http.server
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+DEVICE = os.environ.get("MOSAICO_URL", "").rstrip("/")
+LAN = os.environ.get("MOSAICO_LAN_URL", "").rstrip("/")
+PROCESSOR = os.environ.get("PROCESSOR_URL", "http://127.0.0.1:8787").rstrip("/")
+TOKEN = os.environ.get("PROCESSOR_TOKEN", "")
+VOICE = os.environ.get("MOSAICO_VOICE", "Samantha")
+OFF_AGENT = "mosaico-hackathon/0.1 (diet companion demo)"
+
+SYSTEM = (
+    "You are Mosaico, a small diet companion device with a face. You are speaking aloud through a tiny speaker, "
+    "so answer in one or two short plain sentences, no lists, no markdown, no emoji. The transcript comes from "
+    "a noisy microphone and may contain errors or be in Malay; answer in the language the person used. "
+    "Report what a label or product data says; never say a food is healthy or halal yourself. "
+    "A kcal figure from a photo is an estimate: say 'about' and give the range. Give wellness guidance only, "
+    "never a diagnosis."
+)
+LOOK = re.compile(r"\b(scan|what(?:'s| is) this|this (?:one|drink|food|can|bottle)|calorie|kcal|kalori|ini apa|apa ini|"
+                  r"berapa kalori|look at|see this|tengok)\b", re.I)
+
+
+def call(method: str, url: str, body: bytes | None = None, headers: dict | None = None, timeout: float = 30):
+    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.status, resp.read()
+
+
+def processor(path: str, body: bytes, ctype: str, timeout: float = 120) -> dict:
+    _, data = call("POST", PROCESSOR + path, body, {"Authorization": f"Bearer {TOKEN}", "Content-Type": ctype}, timeout)
+    return json.loads(data)
+
+
+def wants_look(text: str) -> bool:
+    return bool(LOOK.search(text))
+
+
+def off_lookup(barcode: str) -> dict | None:
+    if not re.fullmatch(r"\d{8,14}", barcode):
+        return None
+    url = (f"https://world.openfoodfacts.org/api/v2/product/{barcode}"
+           "?fields=product_name,brands,quantity,serving_size,nutriments")
+    try:
+        _, data = call("GET", url, headers={"User-Agent": OFF_AGENT}, timeout=15)
+    except (urllib.error.URLError, OSError):
+        return None
+    d = json.loads(data)
+    if d.get("status") != 1:
+        return None
+    p, n = d.get("product") or {}, (d.get("product") or {}).get("nutriments") or {}
+    return {"name": p.get("product_name"), "brand": p.get("brands"), "quantity": p.get("quantity"),
+            "servingSize": p.get("serving_size"), "kcalPer100": n.get("energy-kcal_100g"),
+            "kcalPerServing": n.get("energy-kcal_serving"), "sugarsPer100": n.get("sugars_100g"), "barcode": barcode}
+
+
+def describe_view() -> dict:
+    """What the device camera sees: a product (barcode), a label, a dish, or nothing readable."""
+    call("POST", DEVICE + "/api/lua/twin/capture", b"{}", {"Content-Type": "application/json"}, timeout=20)
+    _, jpeg = call("GET", DEVICE + "/files/captures/latest.jpg", timeout=20)
+    read = processor("/v1/image", jpeg, "image/jpeg", 60)
+    for b in read.get("barcodes") or []:
+        product = off_lookup(str(b.get("payload") or ""))
+        if product:
+            return {"kind": "product", "product": product}
+    nutrition = read.get("nutrition") or {}
+    if nutrition.get("read") not in (None, "none"):
+        return {"kind": "label", "nutrition": nutrition}
+    food = processor("/v1/food-photo", jpeg, "image/jpeg", 90)
+    if food.get("isFood"):
+        return {"kind": "dish", "food": {k: food.get(k) for k in ("dish", "items", "kcalLow", "kcalHigh", "confidence")}}
+    return {"kind": "nothing"}
+
+
+def build_prompt(transcript: str, view: dict | None) -> str:
+    parts = [f"The person said: {transcript!r}"]
+    if view is not None:
+        parts.append("They held something up to your camera. What you found (JSON): " + json.dumps(view, ensure_ascii=False))
+        if view.get("kind") == "nothing":
+            parts.append("You could not read a barcode, a label or a dish. Ask them to hold it closer and steady.")
+    return "\n".join(parts)
+
+
+def speak_file(text: str, folder: Path) -> str:
+    """Text to an MP3 in the served folder; returns its file name."""
+    name = secrets.token_urlsafe(12)
+    aiff, mp3 = folder / f"{name}.aiff", folder / f"{name}.mp3"
+    subprocess.run(["say", "-v", VOICE, "-o", str(aiff), text[:600]], check=True, timeout=30)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(aiff), "-ac", "1", "-ar", "16000", "-b:a", "48k", str(mp3)],
+                   check=True, timeout=30)
+    aiff.unlink(missing_ok=True)
+    for old in sorted(folder.glob("*.mp3"), key=lambda p: p.stat().st_mtime)[:-5]:
+        old.unlink(missing_ok=True)
+    return mp3.name
+
+
+def device_say(url: str) -> None:
+    call("POST", DEVICE + "/api/lua/twin/say", json.dumps({"url": url, "volume": 85}).encode(),
+         {"Content-Type": "application/json"}, timeout=10)
+
+
+def set_face(mood: str) -> None:
+    try:
+        call("POST", DEVICE + "/api/lua/twin/face", json.dumps({"mood": mood}).encode(),
+             {"Content-Type": "application/json"}, timeout=5)
+    except (urllib.error.URLError, OSError):
+        pass
+
+
+def handle_clip(path: str, folder: Path) -> None:
+    started = time.monotonic()
+    set_face("think")
+    try:
+        _, wav = call("GET", DEVICE + "/files" + urllib.parse.quote(path), timeout=20)
+        transcript = (processor("/v1/audio", wav, "audio/wav").get("transcript") or "").strip()
+        print(f"heard: {transcript!r}", flush=True)
+        if len(transcript) < 2:
+            reply = "Sorry, I did not catch that. Please speak close to me."
+        else:
+            view = describe_view() if wants_look(transcript) else None
+            if view is not None:
+                print(f"saw: {json.dumps(view, ensure_ascii=False)[:200]}", flush=True)
+            reply = processor("/v1/ask", json.dumps({"system": SYSTEM, "prompt": build_prompt(transcript, view)}).encode(),
+                              "application/json", 90).get("text") or "Sorry, I have no answer."
+        print(f"reply ({time.monotonic() - started:.0f} s): {reply}", flush=True)
+        device_say(f"{LAN}/{speak_file(reply, folder)}")
+    except Exception as err:  # keep listening whatever one turn does
+        print(f"turn failed: {type(err).__name__}: {err}", flush=True)
+    finally:
+        set_face("calm")
+
+
+def main() -> None:
+    if not (DEVICE and LAN and TOKEN):
+        sys.exit("set MOSAICO_URL, MOSAICO_LAN_URL (this Mac, with the port to serve replies on) and PROCESSOR_TOKEN")
+    port = urllib.parse.urlparse(LAN).port or 8791
+    folder = Path(tempfile.mkdtemp(prefix="mosaico-talk-"))
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(folder))
+    server = http.server.ThreadingHTTPServer(("0.0.0.0", port), handler)   # replies only: random names, 5 kept
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"talk: listening for taps on {DEVICE}; replies served on port {port}", flush=True)
+
+    since, uptime, first = 0, None, True
+    while True:
+        try:
+            _, data = call("GET", f"{DEVICE}/api/lua/twin/state?since={since}", timeout=5)
+            state = json.loads(data)
+            if uptime is not None and state.get("uptime", 0) < uptime:
+                since = 0                       # the device restarted: its event numbers start again
+            uptime = state.get("uptime", 0)
+            clips = []
+            for ev in state.get("events") or []:
+                since = max(since, ev.get("seq", 0))
+                if ev.get("type") == "voice" and re.fullmatch(r"/voice/clip-\d{1,9}\.wav", str(ev.get("path"))):
+                    clips.append(ev["path"])
+            if clips and not first:             # clips recorded before this started are not answered
+                handle_clip(clips[-1], folder)
+            first = False
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+        time.sleep(0.5)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

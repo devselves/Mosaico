@@ -28,6 +28,7 @@ types/               Shared TypeScript route/component contracts
 - `LandingPage.tsx`: Mosaico command-centre shell (header, voice area, Twin/Diet/Activity/Orbit panels), token/invite/RTM bootstrap, conversation mount/unmount.
 - `CommandCentrePanel.tsx`: titled panel frame (optional note, children); Diet, Activity and Orbit still use it empty.
 - `TwinPanel.tsx`: polls `GET /api/twin` every 2 s (no overlapping polls, stops on unmount), renders the twin state, keeps the last state with a stale notice when a poll fails.
+- `TeamPanel.tsx`: devself projects and coming events from `/api/team/*`, loaded once; a 403 gives the team-only note, and a 401 reloads to sign-in.
 - `TwinRadar.tsx`: decorative SVG radar (the Nearby list is the text version); numbered like the list, owned nodes marked, new nodes flare (no motion under reduced motion).
 - `TwinFace.tsx`: canvas PandAI face; requestAnimationFrame only while easing or for moving moods (alert is drawn once); static under reduced motion; HiDPI-sharp.
 - `ConversationComponent.tsx`: RTC join, mic publish, toolkit init, transcript/metrics/issues state.

@@ -84,6 +84,7 @@ This quickstart is the base of Mosaico, a diet and health companion (see `../pla
 - `lib/auth/session.ts` + `lib/auth/signin.ts` + `app/api/auth/*`: devself member sign-in. The whole app is behind it; call `requireSession(request)` first in every member route. Sign-in limits protect devself's shared lockout; see `docs/ai/L1/08_security.md`. Never log or return the member code.
 - `components/SignInCard.tsx`: what `app/page.tsx` shows without a session.
 - `lib/team/devself.ts` + `app/api/team/{projects,events}`: the member's devself projects (`/me`) and coming events (`/events`), read with the session's own code. A devself `401` ends the session; `403` means not on the team. Only the fields the panel shows are passed on.
+- `components/TeamPanel.tsx`: the Team panel under Orbit. It loads projects and coming events once on mount; a `403` shows "team members only", and a `401` reloads into the sign-in card.
 - `lib/twin/format.ts`: `environmentRows`, which turns whatever environment fields are present into display rows and skips missing or partial ones.
 - `components/TwinPanel.tsx`: polls `GET /api/twin` every 2 s and renders device status, environment, nearby devices and the last verdict; keeps the last state when a poll fails.
 - `lib/twin/radar.ts` + `components/TwinRadar.tsx`: the radar in the Twin panel. Nodes and rings are placed by reapan's formula, shared with the device and panvim (`radarFraction`: clamp((−30 − rssi) / 70, 0.06, 1), contracts section 1); the angle is 0 at the top, clockwise, for drawing only, with no compass marks.

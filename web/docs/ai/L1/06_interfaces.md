@@ -100,6 +100,14 @@ Member only (`401` otherwise). The device captures, the processor reads it, the 
 - `status` (member only): `{ "configured", "connected", "athleteId"?, "linkedAt"? }`. It never returns a token.
 - `disconnect` (member only; `403` cross-site): revokes access on Strava (best effort) and deletes the tokens.
 
+### `GET /api/strava/activities`
+
+Member only. `200 { "linked", "activities": [{ "id", "type", "start", "distanceM", "movingTimeS", "kcal"?, "polyline"? }], "fetchedAt", "cached", "stale"? }`, the last 30 days, newest first.
+
+- `kcal` is Strava's `calories` when present, else `kilojoules` (about kcal for cycling); it's missing when Strava sends neither.
+- The list is cached 15 minutes per member. When Strava is busy or failing, the last list is served with `stale: true`; with none cached, it's `503` (busy) or `502`.
+- A member who isn't linked gets `linked: false` and no activities.
+
 ### `GET /api/food/log`, `POST /api/food/log`
 
 The session member's food log (docs/contracts.md section 6). `401` without a session.

@@ -1631,7 +1631,113 @@ async function verifyStravaLink() {
   }
 }
 
+async function verifyStravaActivities() {
+  const { mkdtempSync, rmSync } = await import('fs');
+  const { tmpdir } = await import('os');
+  const { join } = await import('path');
+  const { createActivitiesHandler, toActivity, mockActivities } = await import('../lib/strava/activities');
+  const { createStravaHandlers } = await import('../lib/strava/link');
+  const { decodePolyline, encodePolyline } = await import('../lib/strava/polyline');
+  const { closeDataDb } = await import('../lib/data/db');
+  const { createSession, SESSION_COOKIE: COOKIE } = await import('../lib/auth/session');
+
+  // The polyline codec round-trips, and decodes Google's published example.
+  const sample = decodePolyline('_p~iF~ps|U_ulLnnqC_mqNvxq`@');
+  assert(
+    JSON.stringify(sample) === JSON.stringify([[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]]),
+    'the polyline decoder should match the reference example',
+  );
+  assert(encodePolyline(sample) === '_p~iF~ps|U_ulLnnqC_mqNvxq`@', 'the encoder should reproduce it');
+
+  const act = toActivity({ id: 7, sport_type: 'Ride', start_date: '2026-11-27T22:00:00Z', distance: 20100, moving_time: 3600, kilojoules: 512.4, map: { summary_polyline: 'abc' }, private_note: 'x' });
+  assert(act?.type === 'Ride' && act.kcal === 512 && act.polyline === 'abc' && !('private_note' in act), 'kJ should stand in for kcal, and only contract fields kept');
+  assert(toActivity({ id: 8, start_date: '2026-11-27T22:00:00Z', calories: 300, kilojoules: 900 })?.kcal === 300, 'calories should win over kJ');
+  assert(toActivity({ id: 9, start_date: '2026-11-27T22:00:00Z' })?.kcal === undefined, 'no energy figure should leave kcal unknown');
+  assert(toActivity({ id: 10, start_date: 'soon' }) === null && toActivity(null) === null, 'malformed activities should be dropped');
+
+  const dir = mkdtempSync(join(tmpdir(), 'mosaico-acts-'));
+  const keys = ['MOSAICO_DATA_DIR', 'MOSAICO_MOCK', 'STRAVA_CLIENT_ID', 'STRAVA_CLIENT_SECRET'] as const;
+  const env = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  for (const k of keys) delete process.env[k];
+  process.env.MOSAICO_DATA_DIR = dir;
+  process.env.STRAVA_CLIENT_ID = '12345';
+  process.env.STRAVA_CLIENT_SECRET = 'strava-secret';
+
+  let t = Date.parse('2026-11-28T04:00:00Z');
+  let apiCalls = 0;
+  // A function, so TypeScript doesn't narrow the count after each assert.
+  const made = () => apiCalls;
+  let api: 'ok' | 'busy' = 'ok';
+  const fake = (async (url: string, init?: RequestInit) => {
+    if (url === 'https://www.strava.com/oauth/token') {
+      return Response.json({ access_token: 'acc-1', refresh_token: 'ref-1', expires_at: t / 1000 + 86400, athlete: { id: 1 } });
+    }
+    if (url.startsWith('https://www.strava.com/api/v3/athlete/activities?')) {
+      apiCalls++;
+      assert(new Headers(init?.headers).get('authorization') === 'Bearer acc-1', 'activities should be fetched with the member token');
+      const after = Number(new URL(url).searchParams.get('after'));
+      assert(after === Math.floor(t / 1000) - 30 * 86400, 'only the last 30 days should be asked for');
+      if (api === 'busy') return Response.json({}, { status: 429 });
+      return Response.json([
+        { id: 1, sport_type: 'Run', start_date: '2026-11-26T22:00:00Z', distance: 5000, moving_time: 1700, calories: 350 },
+        { id: 2, sport_type: 'Walk', start_date: '2026-11-27T22:00:00Z', distance: 3000, moving_time: 2400 },
+      ]);
+    }
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch;
+  const strava = createStravaHandlers({ fetchImpl: fake, now: () => t });
+  const GET = createActivitiesHandler({ fetchImpl: fake, now: () => t });
+  const alice = `${COOKIE}=${createSession('Alice', 'a-code')}`;
+  const req = (path: string, cookie: string | null = alice) =>
+    new NextRequest(`http://localhost:3000${path}`, { headers: cookie ? { cookie } : {} });
+
+  try {
+    assert((await GET(req('/api/strava/activities', null))).status === 401, 'activities should need a session');
+    const unlinked = (await getJson(await GET(req('/api/strava/activities')))) as { linked: boolean };
+    assert(unlinked.linked === false && made() === 0, 'an unlinked member should get no activities and no Strava call');
+
+    const s = new URL((await strava.connect(req('/api/strava/connect'))).headers.get('location') ?? '').searchParams.get('state');
+    await strava.callback(req(`/api/strava/callback?state=${s}&code=c&scope=read,activity:read`, null));
+
+    const first = (await getJson(await GET(req('/api/strava/activities')))) as { activities: { id: string }[]; cached: boolean };
+    assert(first.activities.map((a) => a.id).join() === '2,1' && first.cached === false && made() === 1, 'a linked member should get their activities, newest first');
+    t += 10 * 60 * 1000;
+    const second = (await getJson(await GET(req('/api/strava/activities')))) as { cached: boolean };
+    assert(second.cached === true && made() === 1, 'a repeat load within 15 minutes should not call Strava');
+    t += 6 * 60 * 1000;
+    api = 'busy';
+    const stale = (await getJson(await GET(req('/api/strava/activities')))) as { stale?: boolean; activities: unknown[] };
+    assert(stale.stale === true && stale.activities.length === 2 && made() === 2, 'when Strava is busy the last list should be served');
+    api = 'ok';
+    t += 1000;
+    await GET(req('/api/strava/activities'));
+    assert(made() === 3, 'after 15 minutes the list should be fetched again');
+
+    const bob = `${COOKIE}=${createSession('Bob', 'b-code')}`;
+    assert(((await getJson(await GET(req('/api/strava/activities', bob)))) as { linked: boolean }).linked === false, "Bob must not get Alice's activities");
+
+    await strava.disconnect(new NextRequest('http://localhost:3000/api/strava/disconnect', { method: 'POST', headers: { cookie: alice } }));
+    assert(((await getJson(await GET(req('/api/strava/activities')))) as { linked: boolean }).linked === false, 'after disconnect no activities should be served, cached or not');
+
+    // Mock mode: a month of activities with routes, no Strava app.
+    process.env.MOSAICO_MOCK = '1';
+    const calls = made();
+    const mock = (await getJson(await GET(req('/api/strava/activities')))) as { activities: { polyline?: string; kcal?: number }[] };
+    assert(mock.activities.length >= 10 && mock.activities.every((a) => a.polyline && a.kcal), 'mock mode should give a month of activities with routes and kcal');
+    assert(made() === calls, 'mock mode should never call Strava');
+    assert(decodePolyline(mockActivities(new Date(t))[0].polyline as string).length === 13, 'mock routes should decode');
+  } finally {
+    closeDataDb();
+    rmSync(dir, { recursive: true, force: true });
+    for (const k of keys) {
+      if (env[k] === undefined) delete process.env[k];
+      else process.env[k] = env[k];
+    }
+  }
+}
+
 async function main() {
+  await verifyStravaActivities();
   await verifyStravaLink();
   await verifyScan();
   await verifyFoodLog();

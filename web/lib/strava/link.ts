@@ -55,7 +55,11 @@ function saveLink(member: string, link: Link) {
     .run(member, link.athleteId, link.accessToken, link.refreshToken, link.expiresAt, link.scope, link.linkedAt);
 }
 
-const deleteLink = (member: string) => dataDb().prepare('DELETE FROM strava_links WHERE member = ?').run(member);
+function deleteLink(member: string) {
+  dataDb().prepare('DELETE FROM strava_links WHERE member = ?').run(member);
+  // Cached activities (lib/strava/activities.ts) go too, so they aren't shown after unlinking.
+  (globalThis as { __mosaicoStravaCache?: Map<string, unknown> }).__mosaicoStravaCache?.delete(member);
+}
 
 /** Whether the member has linked Strava. Never returns a token. */
 export function stravaStatus(member: string) {

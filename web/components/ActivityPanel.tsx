@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import type { Activity } from '@/lib/strava/activities';
 import { CommandCentrePanel } from './CommandCentrePanel';
 
 type Status = { configured: boolean; connected: boolean; athleteId?: string; linkedAt?: string };
@@ -11,6 +12,7 @@ export function ActivityPanel() {
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [activities, setActivities] = useState<{ list: Activity[]; fetchedAt: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -19,8 +21,18 @@ export function ActivityPanel() {
         window.location.reload();
         return;
       }
-      setStatus(res.ok ? ((await res.json()) as Status) : null);
+      const next = res.ok ? ((await res.json()) as Status) : null;
+      setStatus(next);
       if (!res.ok) setError("Couldn't check Strava.");
+      if (next?.connected) {
+        const acts = await fetch('/api/strava/activities', { cache: 'no-store' });
+        if (acts.ok) {
+          const body = (await acts.json()) as { activities: Activity[]; fetchedAt?: string };
+          setActivities({ list: body.activities, fetchedAt: body.fetchedAt ?? new Date().toISOString() });
+        }
+      } else {
+        setActivities(null);
+      }
     } catch {
       setError("Couldn't check Strava.");
     }
@@ -65,6 +77,7 @@ export function ActivityPanel() {
             </a>
           </>
         )}
+        {status?.connected && activities && <ActivitySummary activities={activities.list} asOf={activities.fetchedAt} />}
         {status?.connected && (
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted-foreground">Strava connected</span>
@@ -80,5 +93,35 @@ export function ActivityPanel() {
         )}
       </div>
     </CommandCentrePanel>
+  );
+}
+
+const WEEK_MS = 7 * 86_400_000;
+
+// The week ends when the list was fetched, so the summary matches the data shown.
+function ActivitySummary({ activities, asOf }: { activities: Activity[]; asOf: string }) {
+  const since = Date.parse(asOf) - WEEK_MS;
+  const week = activities.filter((a) => Date.parse(a.start) >= since);
+  const burned = week.reduce((sum, a) => sum + (a.kcal ?? 0), 0);
+  return (
+    <div className="flex flex-col gap-1">
+      <p>
+        <span className="font-medium">{Math.round(burned)} kcal</span>
+        <span className="text-muted-foreground"> burned in {week.length} activities this week</span>
+      </p>
+      <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+        {activities.slice(0, 3).map((a) => (
+          <li key={a.id} className="flex gap-2">
+            <span className="w-14 shrink-0">
+              {new Date(a.start).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
+            </span>
+            <span className="min-w-0 flex-1 truncate">
+              {a.type} · {(a.distanceM / 1000).toFixed(1)} km
+            </span>
+            {a.kcal !== undefined && <span>{a.kcal} kcal</span>}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

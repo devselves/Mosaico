@@ -10,6 +10,7 @@ import {
 } from 'agora-agents';
 import { ClientStartRequest, AgentResponse } from '@/types/conversation';
 import { DEFAULT_AGENT_UID } from '@/lib/agora';
+import { requireSession } from '@/lib/auth/session';
 
 // System prompt that defines the agent's personality and behavior.
 // Swap this out to change what the agent talks about.
@@ -47,6 +48,9 @@ function requireEnv(name: string): string {
 }
 
 export async function POST(request: NextRequest) {
+  const session = requireSession(request);
+  if (session instanceof NextResponse) return session;
+
   try {
     // --- 1. Parse request ---
 

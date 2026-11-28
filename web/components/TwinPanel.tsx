@@ -41,6 +41,11 @@ export function TwinPanel() {
           cache: 'no-store',
           signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
         });
+        if (res.status === 401) {
+          // The session ended (expired, signed out elsewhere, or a server restart).
+          window.location.reload();
+          return;
+        }
         if (!res.ok) throw new Error(`GET /api/twin ${res.status}`);
         const data = (await res.json()) as TwinState;
         if (!stopped) {

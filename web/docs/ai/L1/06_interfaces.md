@@ -45,6 +45,13 @@ Responses:
 - `{ "success": true, "state": "already-stopping" }` for idempotent stop state
 - `{ "error": string }` on failure
 
+### `POST /api/auth/signin`, `POST /api/auth/signout`, `GET /api/auth/session`
+
+- Sign in: body `{ "code": string }` → `200 { "name" }` and the `mosaico_session` cookie. `400` for a missing or blank code; `401` for a wrong code; `403` for the devself admin token; `429` with `Retry-After` when this app's limits (5 wrong per browser, 7 in total, per 15 min) or devself's lockout apply; `502` when devself can't be reached; `503` when `DEVSELF_URL` isn't set (outside mock mode).
+- Sign out: `200 { "ok": true }`; deletes the session and clears the cookie.
+- Session: `200 { "name" }` or `401`.
+- `GET /api/twin`, `GET /api/generate-agora-token`, `POST /api/invite-agent` and `POST /api/stop-conversation` answer `401 { "error": "Sign in first." }` without a session.
+
 ### `GET /api/health`
 
 No input. Reports whether required config is present, never the values.

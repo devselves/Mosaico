@@ -8,6 +8,16 @@
 - Next.js server routes hold credentials and mint scoped, expiring tokens.
 - Agora cloud executes managed agent pipeline using server-issued credentials.
 
+## Member Sign-in (devself)
+
+- The whole app is behind sign-in (`app/page.tsx`); the twin and voice-agent routes call `requireSession` first and answer `401` without a session. `/api/health`, `/api/chat/completions` (Agora's cloud calls it) and `/api/food/barcode` (PR #39) stay open.
+- `POST /api/auth/signin` checks the code with devself `GET /whoami`. The cookie `mosaico_session` holds only a random 32-byte id (httpOnly, SameSite=Strict, Secure over https, 7 days). The member's name and code stay in server memory (`lib/auth/session.ts`), and a restart signs everyone out.
+- The member code must never reach a response body, a cookie value, a URL, a log line, Agora or the device. Sign-in logs outcomes only.
+- devself locks this server's address after 8 wrong codes in 15 minutes, and every member shares that address. `lib/auth/signin.ts` refuses before devself is called once a browser (the anonymous `mosaico_client` cookie) has 5 wrong codes, or the server has 7, in 15 minutes. Only devself's `401` counts as wrong. devself's own `429` passes through with its `Retry-After`. The admin token is refused (`403`).
+- The mock code (`mock-member-code`) works only with `MOSAICO_MOCK=1` and an empty `DEVSELF_URL`, so a configured server never accepts it.
+- Each attempt is counted as wrong while devself checks it, and the count is given back if devself accepts the code, so codes sent at the same moment can't get past the limits together.
+- Known limits: a member removed in devself stays signed in until their session ends (7 days) or the server restarts. The 7-in-total limit is shared, so one member's typos can make everyone wait up to 15 minutes; that is the price of never tripping devself's lockout. Sessions live in one process. `POST /api/invite-agent` and `POST /api/stop-conversation` check for a session, not which member owns the agent.
+
 ## Secret Handling Rules
 
 - Keep `NEXT_AGORA_APP_CERTIFICATE` server-side only.

@@ -2,6 +2,7 @@
 
 import { useState, useRef, Suspense, useEffect, useCallback } from 'react';
 import dynamic from 'next/dynamic';
+import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import type { RTMClient } from 'agora-rtm';
 import type {
@@ -56,7 +57,8 @@ const AgoraProvider = dynamic(
   { ssr: false },
 );
 
-export default function LandingPage() {
+export default function LandingPage({ memberName }: { memberName: string }) {
+  const router = useRouter();
   const [showConversation, setShowConversation] = useState(false);
 
   // Preload heavy modules on mount so they're already cached when the user
@@ -80,6 +82,11 @@ export default function LandingPage() {
       // 1. Fetch RTC token + channel
       // console.log('Fetching Agora token...');
       const agoraResponse = await fetch('/api/generate-agora-token');
+      if (agoraResponse.status === 401) {
+        // The session ended; show the sign-in card instead of a failed call.
+        router.refresh();
+        return;
+      }
       const responseData = await agoraResponse.json();
       // console.log('Agora token response: uid =', responseData.uid, 'channel =', responseData.channel);
 
@@ -203,6 +210,13 @@ export default function LandingPage() {
     setShowConversation(false);
   };
 
+  // End a running call first, so the agent doesn't keep talking to an empty room.
+  const handleSignOut = async () => {
+    if (showConversation) await handleEndConversation();
+    await fetch('/api/auth/signout', { method: 'POST' }).catch(() => {});
+    router.refresh();
+  };
+
   return (
     <div className="relative flex h-dvh min-h-screen flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4 md:px-6">
@@ -212,6 +226,16 @@ export default function LandingPage() {
         <span className="truncate text-sm text-muted-foreground">
           Diet and health command centre
         </span>
+        <div className="ml-auto flex shrink-0 items-center gap-3">
+          <span className="hidden text-sm text-muted-foreground sm:inline">{memberName}</span>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="rounded-md border border-border px-3 py-1 text-xs font-medium hover:bg-muted"
+          >
+            Sign out
+          </button>
+        </div>
       </header>
 
       {/* Below lg the page scrolls: voice area first, panels stacked under it. */}

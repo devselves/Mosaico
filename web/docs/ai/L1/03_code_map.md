@@ -20,6 +20,7 @@ types/               Shared TypeScript route/component contracts
 - `generate-agora-token/route.ts`: builds RTC+RTM token via `buildTokenWithRtm`.
 - `invite-agent/route.ts`: validates input/env, configures and starts agent session.
 - `stop-conversation/route.ts`: stops agent and handles idempotent already-stopping cases.
+- `health/route.ts`: config health check for uptime monitors; 200 ok or 503 misconfigured.
 - `chat/completions/route.ts`: optional OpenAI-compatible SSE proxy for custom LLM path.
 
 ## Client Ownership (`components`)

@@ -45,6 +45,13 @@ Responses:
 - `{ "success": true, "state": "already-stopping" }` for idempotent stop state
 - `{ "error": string }` on failure
 
+### `GET /api/health`
+
+No input. Reports whether required config is present, never the values.
+
+- `200` `{ "status": "ok", "checks": { "agoraAppId": true, "agoraAppCertificate": true }, "time": "..." }`
+- `503` `{ "status": "misconfigured", "checks": { ... false ... }, "time": "..." }` when an Agora env var is missing
+
 ### `POST /api/chat/completions`
 
 Optional SSE proxy path (not default runtime path). Requires `NEXT_LLM_API_KEY` and `NEXT_LLM_URL` when used.

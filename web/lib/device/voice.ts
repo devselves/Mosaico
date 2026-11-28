@@ -7,33 +7,36 @@ export type VoiceCursor = { seq: number; uptime: number | null };
 
 const CLIP_PATH = /^\/voice\/clip-\d{1,9}\.wav$/;
 
+export type DeviceEvent = { seq: number; type?: unknown; path?: unknown };
+
 /**
- * The voice clips to play from one `state` answer, and the cursor for the next
- * poll. The first poll (no cursor) only records where the device is, so clips
- * recorded before the call aren't played. A lower `uptime` means the device
- * restarted and its `seq` began again, so the cursor resets.
+ * The device events after `cursor` from one `state` answer, oldest first, and
+ * the cursor for the next poll. The first poll (no cursor) only records where
+ * the device is, so events from before the page was watching are skipped. A
+ * lower `uptime` means the device restarted and its `seq` began again, so the
+ * cursor resets.
  */
-export function newVoiceEvents(
-  state: unknown,
-  cursor: VoiceCursor | null,
-): { clips: string[]; cursor: VoiceCursor } {
+export function readEvents(state: unknown, cursor: VoiceCursor | null): { events: DeviceEvent[]; cursor: VoiceCursor } {
   const s = (state ?? {}) as { events?: unknown; uptime?: unknown };
   const uptime = typeof s.uptime === 'number' && Number.isFinite(s.uptime) ? s.uptime : null;
-  const events = (Array.isArray(s.events) ? s.events : []).filter(
-    (e): e is { seq: number; type?: unknown; path?: unknown } =>
-      typeof e === 'object' && e !== null && Number.isInteger((e as { seq?: unknown }).seq),
+  const all = (Array.isArray(s.events) ? s.events : []).filter(
+    (e): e is DeviceEvent => typeof e === 'object' && e !== null && Number.isInteger((e as { seq?: unknown }).seq),
   );
-  const maxSeq = events.reduce((m, e) => Math.max(m, e.seq), 0);
-
-  if (!cursor) return { clips: [], cursor: { seq: maxSeq, uptime } };
-
+  const maxSeq = all.reduce((m, e) => Math.max(m, e.seq), 0);
+  if (!cursor) return { events: [], cursor: { seq: maxSeq, uptime } };
   const restarted = uptime !== null && cursor.uptime !== null && uptime < cursor.uptime;
   const after = restarted ? 0 : cursor.seq;
+  const events = all.filter((e) => e.seq > after).sort((a, b) => a.seq - b.seq);
+  return { events, cursor: { seq: Math.max(after, maxSeq), uptime } };
+}
+
+/** The voice clips to play from one `state` answer (see readEvents), and the next cursor. */
+export function newVoiceEvents(state: unknown, cursor: VoiceCursor | null): { clips: string[]; cursor: VoiceCursor } {
+  const { events, cursor: next } = readEvents(state, cursor);
   const clips = events
-    .filter((e) => e.seq > after && e.type === 'voice' && typeof e.path === 'string' && CLIP_PATH.test(e.path))
-    .sort((a, b) => a.seq - b.seq)
+    .filter((e) => e.type === 'voice' && typeof e.path === 'string' && CLIP_PATH.test(e.path))
     .map((e) => e.path as string);
-  return { clips, cursor: { seq: Math.max(after, maxSeq), uptime } };
+  return { clips, cursor: next };
 }
 
 /** Mono 16-bit PCM WAV, downsampled from `fromRate` to `toRate` by averaging. */

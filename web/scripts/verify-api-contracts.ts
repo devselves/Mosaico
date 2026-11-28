@@ -1414,7 +1414,104 @@ async function verifyFoodLog() {
   }
 }
 
+async function verifyScan() {
+  const { mkdtempSync, rmSync } = await import('fs');
+  const { tmpdir } = await import('os');
+  const { join } = await import('path');
+  const { createScanHandler, startOfKlDay } = await import('../lib/scan/pipeline');
+  const { GET: twinRoute } = await import('../app/api/twin/route');
+  const { closeFoodLog, listEntries } = await import('../lib/food/log');
+  const { readEvents } = await import('../lib/device/voice');
+  const { createSession, SESSION_COOKIE: COOKIE } = await import('../lib/auth/session');
+
+  // Days are counted in Kuala Lumpur (UTC+8).
+  assert(
+    startOfKlDay(new Date('2026-11-28T17:00:00Z')).toISOString() === '2026-11-28T16:00:00.000Z',
+    '01:00 in Kuala Lumpur belongs to that day, which began at 16:00 UTC',
+  );
+  const lifts = readEvents({ uptime: 9, events: [{ seq: 4, type: 'lifted' }, { seq: 5, type: 'placed' }] }, { seq: 3, uptime: 8 });
+  assert(lifts.events.map((e) => e.type).join() === 'lifted,placed', 'readEvents should return new events of every type');
+
+  const dir = mkdtempSync(join(tmpdir(), 'mosaico-scan-'));
+  const keys = ['MOSAICO_DATA_DIR', 'MOSAICO_MOCK', 'DEVICE_BASE_URL', 'PROCESSOR_URL', 'PROCESSOR_TOKEN'] as const;
+  const env = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  process.env.MOSAICO_DATA_DIR = dir;
+  const member = `${COOKIE}=${createSession('Scanner', 'scan-code')}`;
+  const req = (path: string, cookie: string | null = member, method = 'POST') =>
+    new NextRequest(`http://localhost:3000${path}`, { method, headers: cookie ? { cookie } : {} });
+
+  let reading: Record<string, unknown> = {};
+  const seen: { url: string; init?: RequestInit }[] = [];
+  const fake = (async (url: string, init?: RequestInit) => {
+    seen.push({ url, init });
+    if (url === 'http://device.test/api/lua/twin/capture') return Response.json({ ok: true, path: '/captures/latest.jpg' });
+    if (url === 'http://device.test/files/captures/latest.jpg') {
+      return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), { headers: { 'content-type': 'image/jpeg' } });
+    }
+    if (url === 'http://proc.test/v1/image') return Response.json(reading);
+    if (url.startsWith('https://world.openfoodfacts.org/api/v2/product/9556001234567')) {
+      return Response.json({ status: 1, product: { product_name: 'Malt drink', brands: 'Example', serving_size: '28 g', nutriments: { 'energy-kcal_serving': 120, 'energy-kcal_100g': 430 } } });
+    }
+    if (url === 'http://device.test/api/lua/twin/verdict') return new Response(null, { status: 204 });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch;
+  const scan = createScanHandler({ fetchImpl: fake, now: () => new Date('2026-11-28T04:00:00Z') });
+
+  try {
+    for (const k of keys.slice(1)) delete process.env[k];
+    assert((await scan(req('/api/scan', null))).status === 401, 'scanning should need a session');
+    assert((await scan(req('/api/scan'))).status === 503, 'without a device and processor (and not mock) it should be 503');
+
+    // Mock mode: a simulated lift gives a log entry and a twin result, with no network.
+    process.env.MOSAICO_MOCK = '1';
+    const mocked = (await getJson(await scan(req('/api/scan')))) as { verdict: { summary: string; food?: { name: string } }; entry?: { kcal: number } };
+    assert(mocked.entry?.kcal === 120 && mocked.verdict.food?.name === 'Chocolate malt drink 3-in-1', 'a mock scan should log the mock product');
+    const twin = (await getJson(await twinRoute(req('/api/twin', member, 'GET')))) as { verdict: { summary: string } };
+    assert(twin.verdict.summary === mocked.verdict.summary, 'the twin should show the member\'s last scan');
+    assert(seen.length === 0, 'mock mode should make no network calls');
+    delete process.env.MOSAICO_MOCK;
+    closeFoodLog();
+
+    // A real scan: capture, processor, barcode lookup, log, device.
+    process.env.DEVICE_BASE_URL = 'http://device.test';
+    process.env.PROCESSOR_URL = 'http://proc.test/';
+    process.env.PROCESSOR_TOKEN = 'proc-token';
+    reading = { status: 'ok', barcodes: [{ symbology: 'QR', payload: 'https://x' }, { symbology: 'EAN13', payload: '9556001234567' }], nutrition: { read: 'none' } };
+    const real = (await getJson(await scan(req('/api/scan')))) as { verdict: Record<string, unknown>; entry?: { kcal: number; source: string } };
+    const proc = seen.find((s) => s.url === 'http://proc.test/v1/image');
+    assert(proc && new Headers(proc.init?.headers).get('authorization') === 'Bearer proc-token', 'the processor should get its bearer token');
+    assert(new Headers(proc?.init?.headers).get('content-type') === 'image/jpeg', 'the processor should get the JPEG');
+    assert(real.entry?.kcal === 120 && real.entry.source === 'device', 'the looked-up product should be logged from the device');
+    assert((real.verdict.food as { name: string }).name === 'Malt drink', 'the verdict should carry the looked-up product');
+    assert(real.verdict.imageUrl === '/api/device/capture/latest', 'the verdict should point at the capture');
+    const toDevice = seen.find((s) => s.url === 'http://device.test/api/lua/twin/verdict');
+    assert(toDevice && JSON.parse(String(toDevice.init?.body)).summary === real.verdict.summary, 'the device should be shown the result');
+    assert(!JSON.stringify(seen.filter((s) => s.url.startsWith('http://device.test')).map((s) => s.init?.headers ?? {})).includes('proc-token'), 'the processor token must never reach the device');
+
+    // The label when there's no barcode; nothing when neither can be read.
+    reading = { status: 'ok', barcodes: [], nutrition: { read: 'label', kcalPerServing: 90, servingSize: '1 bar' } };
+    const label = (await getJson(await scan(req('/api/scan')))) as { entry?: { kcal: number; food: { source: string } } };
+    assert(label.entry?.kcal === 90 && label.entry.food.source === 'label', 'a label reading should be logged');
+    reading = { status: 'ok', barcodes: [], nutrition: { read: 'label', kcalPer100g: 500 } };
+    const per100 = (await getJson(await scan(req('/api/scan')))) as { verdict: { signals: string[] }; entry?: unknown };
+    assert(!per100.entry && per100.verdict.signals.includes('not logged: no kcal per serving'), 'kcal per 100 g alone should be shown, not logged');
+    reading = { status: 'empty', barcodes: [], nutrition: { read: 'none' } };
+    const none = (await getJson(await scan(req('/api/scan')))) as { verdict: { summary: string }; entry?: unknown };
+    assert(!none.entry && /Couldn't read/.test(none.verdict.summary), 'nothing read should be said plainly, and not logged');
+    const today = listEntries('Scanner', startOfKlDay(new Date('2026-11-28T04:00:00Z')));
+    assert(today.length === 2, `only real readings should be in the log (got ${today.length})`);
+  } finally {
+    closeFoodLog();
+    rmSync(dir, { recursive: true, force: true });
+    for (const k of keys) {
+      if (env[k] === undefined) delete process.env[k];
+      else process.env[k] = env[k];
+    }
+  }
+}
+
 async function main() {
+  await verifyScan();
   await verifyFoodLog();
   await verifyBarcodeLookup();
   await verifyDeviceVoiceBridge();

@@ -84,6 +84,15 @@ No input. Reports whether required config is present, never the values.
 - `200` `{ "status": "ok", "checks": { "agoraAppId": true, "agoraAppCertificate": true }, "time": "..." }`
 - `503` `{ "status": "misconfigured", "checks": { ... false ... }, "time": "..." }` when an Agora env var is missing
 
+### `POST /api/scan`
+
+Member only (`401` otherwise). The device captures, the processor reads it, the barcode is looked up (or the label's kcal is used), and the item goes in the member's food log when kcal per serving is known.
+
+- `200 { "verdict", "entry"? }`. The verdict is also posted to the device and becomes the twin's `verdict` for that member.
+- `503` unless `MOSAICO_MOCK=1` or `DEVICE_BASE_URL`, `PROCESSOR_URL` and `PROCESSOR_TOKEN` are all set.
+- `502` when the capture, the photo or the processor fails.
+- In mock mode it uses the mock product, logs it, and makes no network calls.
+
 ### `GET /api/food/log`, `POST /api/food/log`
 
 The session member's food log (docs/contracts.md section 6). `401` without a session.

@@ -1,12 +1,13 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Image from 'next/image';
 import type { TwinState, VerdictLevel } from '@/lib/twin/types';
 import { environmentRows, foodRows } from '@/lib/twin/format';
 import { CommandCentrePanel } from './CommandCentrePanel';
 import { TwinRadar } from './TwinRadar';
 import { TwinFace } from './TwinFace';
+import { useScanOnLift } from './useScanOnLift';
 
 const POLL_MS = 2000;
 // A hung request would otherwise hold back every later poll and never show as stale.
@@ -28,6 +29,28 @@ const capitalize = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 export function TwinPanel() {
   const [twin, setTwin] = useState<TwinState | null>(null);
   const [stale, setStale] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+
+  // Scan the product in front of the device: on a lift, or with Scan now (#32).
+  const scan = useCallback(async () => {
+    setScanning(true);
+    setScanError(null);
+    try {
+      const res = await fetch('/api/scan', { method: 'POST', cache: 'no-store' });
+      const body = (await res.json().catch(() => ({}))) as { verdict?: TwinState['verdict']; error?: string };
+      if (!res.ok || !body.verdict) {
+        setScanError(body.error ?? "The scan didn't finish. Try again.");
+        return;
+      }
+      setTwin((prev) => (prev ? { ...prev, verdict: body.verdict ?? null } : prev));
+    } catch {
+      setScanError("The scan didn't finish. Try again.");
+    } finally {
+      setScanning(false);
+    }
+  }, []);
+  useScanOnLift(scan);
 
   useEffect(() => {
     let stopped = false;
@@ -158,9 +181,24 @@ export function TwinPanel() {
         </div>
 
         <div className="flex flex-col gap-1 rounded-md border border-border p-3">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Last scan
-          </h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Last scan
+            </h3>
+            <button
+              type="button"
+              onClick={scan}
+              disabled={scanning}
+              className="rounded border border-border px-2 py-0.5 text-xs hover:bg-muted disabled:opacity-60"
+            >
+              {scanning ? 'Scanning…' : 'Scan now'}
+            </button>
+          </div>
+          {scanError && (
+            <p role="status" className="text-xs text-destructive">
+              {scanError}
+            </p>
+          )}
           {verdict ? (
             <>
               {verdict.food?.name && (

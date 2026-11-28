@@ -12,8 +12,9 @@ async function main() {
   const { createAgentLlmHandler, wantsCamera, buildPrompt, textOf } = await import('../lib/agent/llm');
   const { createCallKey, callFor } = await import('../lib/agent/store');
   const { createSession } = await import('../lib/auth/session');
-  const { addEntry } = await import('../lib/food/log');
-  const { setBudget } = await import('../lib/diet/progress');
+  const { addEntry, listEntries } = await import('../lib/food/log');
+  const { setBudget, getBudget } = await import('../lib/diet/progress');
+  const { parseReply } = await import('../lib/agent/actions');
 
   for (const yes of ['what is this', 'How many calories is this?', 'can you scan it', "what's in this drink", 'use your camera'])
     assert(wantsCamera(yes), `camera wanted: ${yes}`);
@@ -31,13 +32,14 @@ async function main() {
   addEntry('Someone Else', { at: new Date().toISOString(), food: { name: 'Secret cake', kcalPerServing: 500, source: 'manual' }, servings: 1, kcal: 500, source: 'manual' });
 
   const asked: { prompt: string; system: string }[] = [];
+  const model: { next?: string } = {}; // what the fake model answers next; plain text by default
   const seen = { scans: 0 };
   const scanCount = (): number => seen.scans; // a call, so the checks below are not narrowed away
   const fakeFetch = (async (url: string, init?: RequestInit) => {
     if (String(url) === 'http://processor.test/v1/ask') {
       assert(new Headers(init?.headers).get('authorization') === 'Bearer processor-token', 'the processor token is sent');
       asked.push(JSON.parse(String(init?.body)));
-      return Response.json({ text: 'You have had 89 of 2000 kilocalories.' });
+      return Response.json({ text: model.next ?? 'You have had 89 of 2000 kilocalories.' });
     }
     throw new Error(`unexpected fetch ${url}`);
   }) as typeof fetch;
@@ -73,6 +75,45 @@ async function main() {
   const look = await (await post(key, [{ role: 'user', content: 'How many calories is this?' }])).text();
   assert(scanCount() === 1 && look.indexOf('Let me take a look.') < look.indexOf('You have had'), 'the camera is used, and a filler is spoken first');
   assert(asked[1].prompt.includes('WHAT THE DEVICE CAMERA JUST READ\n100PLUS Original: 65 kcal per serving.'), 'the camera reading reaches the model');
+
+  // Writing: the model names actions in JSON, and the route checks and does them for this member only.
+  assert(parseReply('Just words.').actions.length === 0 && parseReply('Just words.').say === 'Just words.', 'plain text is spoken as it is');
+  assert(parseReply('```json\n{"say":"Hi","actions":[{"type":"delete_everything"}]}\n```').actions.length === 0, 'unknown actions are ignored');
+  assert(parseReply('{"oops": true}').say === '', 'JSON is never read aloud');
+  const todays = () => listEntries('Aina Test', new Date(Date.now() - 3600_000));
+  const say = async (text: string, turn: unknown[]) => {
+    model.next = text;
+    const out = await (await post(key, turn)).text();
+    return out
+      .split('\n')
+      .filter((l) => l.startsWith('data: {'))
+      .map((l) => (JSON.parse(l.slice(6)) as { choices: { delta: { content?: string } }[] }).choices[0].delta.content ?? '')
+      .join('');
+  };
+  const logTurn = [{ role: 'user', content: 'I had a nasi lemak, log it' }];
+  const logged = await say('{"say":"Done, about six hundred and forty kilocalories of nasi lemak is in your log.","actions":[{"type":"log_food","name":"Nasi lemak","kcal":640,"servings":1,"estimate":true}]}', logTurn);
+  const lemak = todays().find((e) => e.food.name === 'Nasi lemak');
+  assert(logged.startsWith('Done, about six hundred') && lemak?.kcal === 640 && lemak.food.estimate === true && lemak.source === 'manual', 'a spoken request logs the food, marked as an estimate');
+  assert(!logged.includes('{') && asked[asked.length - 1].system.includes('"log_food"'), 'the JSON is not spoken, and the model is told the actions');
+  await say('{"say":"Done.","actions":[{"type":"log_food","name":"Nasi lemak","kcal":640,"servings":1,"estimate":true}]}', logTurn);
+  assert(todays().filter((e) => e.food.name === 'Nasi lemak').length === 1, 'the same turn sent again does not log twice');
+
+  const budgetTurn = [...logTurn, { role: 'assistant', content: 'Done.' }, { role: 'user', content: 'set my budget to eighteen hundred' }];
+  await say('{"say":"Your daily budget is now eighteen hundred.","actions":[{"type":"set_budget","dailyKcal":1800}]}', budgetTurn);
+  assert(getBudget('Aina Test') === 1800, 'a spoken request sets the budget');
+  const refused = await say('{"say":"Your budget is now ninety thousand.","actions":[{"type":"set_budget","dailyKcal":90000}]}', [...budgetTurn, { role: 'user', content: 'make it ninety thousand' }]);
+  assert(getBudget('Aina Test') === 1800 && refused.includes('from 500 to 6000') && !refused.includes('ninety thousand'), 'a refused change is said plainly, not claimed');
+
+  const undone = await say('{"say":"I removed the nasi lemak.","actions":[{"type":"remove_last"}]}', [...budgetTurn, { role: 'user', content: 'undo that, remove the nasi lemak' }]);
+  assert(undone === "Removed Nasi lemak from today's log." && !todays().some((e) => e.food.name === 'Nasi lemak'), 'the last item today can be taken back');
+  assert(listEntries('Someone Else', new Date(Date.now() - 3600_000)).length === 1, "another member's log is never touched");
+
+  // A scan that already logged the item is not logged a second time by the model.
+  const before = todays().length;
+  await say('{"say":"It is in your log.","actions":[{"type":"log_food","name":"100PLUS","kcal":65,"servings":1,"estimate":false}]}', [{ role: 'user', content: 'What is this? Log it please' }]);
+  assert(scanCount() === 2 && todays().length === before, 'the scan logged it, so the model does not log it again');
+  await say('{"say":"Hello!","actions":[{"type":"set_budget","dailyKcal":1000}]}', []);
+  assert(getBudget('Aina Test') === 1800, 'nothing changes on a turn where they said nothing');
 
   console.log('Agent checks passed');
   process.exit(0);

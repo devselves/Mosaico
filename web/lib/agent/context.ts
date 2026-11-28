@@ -25,7 +25,7 @@ export function buildMemberContext(member: string, now: Date, activities: Activi
   }
   lines.push(
     p.today.items.length
-      ? `Today's food log: ${p.today.items.map((e) => `${e.food.name} (${Math.round(e.kcal)} kcal)`).join('; ')}.`
+      ? `Today's food log, newest first: ${p.today.items.map((e) => `${e.food.name} (${Math.round(e.kcal)} kcal)`).join('; ')}.`
       : 'Nothing is logged today yet.',
   );
   lines.push(`Last 7 days, eaten/burned kcal: ${p.days.map((d) => `${d.date.slice(5)} ${d.eaten}/${d.burned}`).join(', ')}.`);

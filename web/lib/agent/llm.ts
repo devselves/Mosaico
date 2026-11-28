@@ -3,21 +3,32 @@ import { randomUUID } from 'crypto';
 import { SESSION_COOKIE } from '@/lib/auth/session';
 import { createActivitySource } from '@/lib/strava/activities';
 import { createScanHandler } from '@/lib/scan/pipeline';
+import { parseReply, settle } from './actions';
 import { buildMemberContext } from './context';
-import { callFor } from './store';
+import { callFor, claimTurn } from './store';
 
 // The voice agent's model (#8), with no model API key: Agora's cloud calls this
 // OpenAI-compatible route, and it answers with Claude through Claude Code on
 // the Mac (the processor's /v1/ask, contract section 7). Each turn it is given
 // what the app knows about the member, and when the member asks about what
-// they are holding it uses the device camera first (the scan pipeline).
+// they are holding it uses the device camera first (the scan pipeline). It can
+// also change the member's own data: it answers with JSON naming actions, which
+// are checked and done here (lib/agent/actions.ts) before anything is spoken.
 
 const ASK_TIMEOUT_MS = 60_000;
 const MAX_TURNS = 8;
 
 export const SYSTEM = `You are Mosaico, a friendly diet and health companion speaking aloud in a voice call. The person carries a small Mosaico device with a camera.
-Answer in one or two short plain sentences: no lists, no markdown, no emoji. Say numbers the way people speak them.
-You are given what the app knows about this person (their budget, food log, habits, activity) and, when they hold something up, what the device camera read. Use it: be specific to them, and never invent a number that is not in it. If something is unknown, say so.
+
+Reply with one JSON object and nothing else: {"say": string, "actions": array}.
+"say" is what you speak: one or two short plain sentences, no lists, no markdown, no emoji, numbers the way people speak them.
+"actions" is usually empty. Add an action only when they clearly ask you to change something, in what they just said:
+- {"type": "log_food", "name": string, "kcal": number, "servings": number, "estimate": boolean} adds food to their log. "kcal" is the total for what they had. Take it from the camera reading, from the same item in their log, or from a number they said, with "estimate": false. For a common dish they name with no number, use a typical figure with "estimate": true and say "about". If you cannot tell what or how much, ask instead of logging.
+- {"type": "set_budget", "dailyKcal": number} sets their daily kcal budget (a whole number from 500 to 6000).
+- {"type": "remove_last"} removes the last item logged today, when they say it was wrong or ask to undo.
+Never log something the camera reading says was already added. In "say", tell them what you did. Do not claim to do anything else: you cannot set reminders, order food or change anything other than these three.
+
+You are given what the app knows about this person (their budget, food log, habits, steps and activity) and, when they hold something up, what the device camera read. Use it: be specific to them. Apart from a typical figure for a dish they ask you to log, never invent a number that is not in it. A figure from a photo is an estimate: say "about" and give the range. If something is unknown, say so.
 Report what a label or product data says; never say a food is healthy or halal yourself. You are not a doctor: for medical conditions, allergies, pregnancy or eating disorders, suggest a professional. Be warm, never shaming. The speech-to-text may mishear; if the request makes no sense, ask them to repeat it.`;
 
 /** True when the person is asking about the thing in front of the camera. */
@@ -74,7 +85,7 @@ export function createAgentLlmHandler({ fetchImpl = fetch, scan, now = () => new
       const body = (await res.json()) as { verdict?: { summary?: string; signals?: string[]; food?: unknown }; entry?: unknown; error?: string };
       if (!res.ok || !body.verdict) return `The camera could not be used: ${body.error ?? 'unknown problem'}`;
       if (!body.verdict.food) return 'The camera took a photo but found no barcode, no nutrition label and no food it could recognise. Ask them to hold it closer and steady.';
-      return `${body.verdict.summary} ${(body.verdict.signals ?? []).join('; ')}. ${body.entry ? 'It was added to their food log.' : 'It was not logged.'}`;
+      return `${body.verdict.summary} ${(body.verdict.signals ?? []).join('; ')}. ${body.entry ? 'It was already added to their food log by this scan: do not log it again.' : 'It was not logged.'}`;
     } catch {
       return 'The camera could not be reached.';
     }
@@ -82,7 +93,8 @@ export function createAgentLlmHandler({ fetchImpl = fetch, scan, now = () => new
 
   return async function POST(request: Request) {
     const auth = request.headers.get('authorization') ?? '';
-    const call = callFor(auth.startsWith('Bearer ') ? auth.slice(7).trim() : null);
+    const key = auth.startsWith('Bearer ') ? auth.slice(7).trim() : null;
+    const call = callFor(key);
     if (!call) return NextResponse.json({ error: 'Unknown or expired call key.' }, { status: 401 });
 
     const processor = process.env.PROCESSOR_URL?.trim().replace(/\/+$/, '');
@@ -128,7 +140,17 @@ export function createAgentLlmHandler({ fetchImpl = fetch, scan, now = () => new
             cache: 'no-store',
           });
           const data = (await res.json()) as { text?: unknown };
-          answer = res.ok && typeof data.text === 'string' && data.text.trim() ? data.text.trim() : 'Sorry, I could not think of an answer just now.';
+          if (res.ok && typeof data.text === 'string' && data.text.trim()) {
+            const reply = parseReply(data.text);
+            // Changes are made only for something they just said, once per turn, and never on top of a scan that logged.
+            const userTurns = messages.filter((m) => m.role === 'user').length;
+            const mayAct = Boolean(said.trim()) && claimTurn(key, `${userTurns}:${said}`);
+            const scanLogged = camera?.includes('already added to their food log') ?? false;
+            const actions = mayAct ? reply.actions.filter((a) => !(scanLogged && a.type === 'log_food')) : [];
+            answer = settle(call.member, { say: reply.say, actions }, now()).say || 'Sorry, I could not think of an answer just now.';
+          } else {
+            answer = 'Sorry, I could not think of an answer just now.';
+          }
         } catch (error) {
           console.error('Agent LLM failed:', error instanceof Error ? error.message : error);
           answer = 'Sorry, I lost my train of thought. Please ask again.';

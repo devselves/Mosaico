@@ -107,6 +107,11 @@ export function addEntry(memberId: string, fields: Omit<FoodLogEntry, 'id' | 'me
   return entry;
 }
 
+/** Removes one of the member's own entries. False when it is not theirs or does not exist. */
+export function removeEntry(memberId: string, id: string): boolean {
+  return db().prepare('DELETE FROM food_log WHERE id = ? AND member = ?').run(id, memberId).changes > 0;
+}
+
 /** The member's entries since `from`, newest first. Never another member's. */
 export function listEntries(memberId: string, from: Date): FoodLogEntry[] {
   if (mockMode()) seedMockWeek(memberId);

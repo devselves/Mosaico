@@ -75,7 +75,7 @@ def read_image(path: Path) -> dict:
         "lines": [{"text": str(line[0]), "conf": round(float(line[1]), 3)} for line in ex.lines],
         "barcodes": barcodes,
         "urls": [{"url": u.get("url"), "domain": extract.domain_of(u.get("url", ""))} for u in ex.urls or []],
-        "nutrition": nutrition.parse(lines),
+        "nutrition": nutrition.parse_boxed([(line[0], line[2] if len(line) > 2 else None) for line in ex.lines]),
         "secretsRemoved": list(ex.secrets or []),
     }
 

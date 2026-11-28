@@ -139,6 +139,12 @@ app:post("/verdict", function(req)
   return sent_or_busy(send({ cmd = "verdict", verdict = data }))
 end)
 
+-- Body { seconds? } (5-60, default 20): turn the device slowly through every direction meanwhile.
+app:post("/calibrate", function(req)
+  local data = body_json(req) or {}
+  return sent_or_busy(send({ cmd = "calibrate", seconds = tonumber(data.seconds) or 20 }))
+end)
+
 app:post("/clear", function(_req)
   return sent_or_busy(send({ cmd = "clear" }))
 end)

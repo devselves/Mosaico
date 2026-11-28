@@ -163,7 +163,11 @@ def cmd_boot_rule(action: str) -> None:
 
 
 def cmd_restart() -> None:
-    status, _, payload = request("POST", "/api/restart", b"{}", "application/json")
+    try:
+        status, _, payload = request("POST", "/api/restart", b"{}", "application/json", timeout=8)
+    except (TimeoutError, urllib.error.URLError, ConnectionError):
+        print("restart sent; the device went down before answering")
+        return
     print(ok_or_exit(status, payload, "restart").decode() or f"HTTP {status}")
 
 

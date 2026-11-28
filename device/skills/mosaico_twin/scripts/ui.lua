@@ -10,6 +10,7 @@ local delay = require("delay")
 local Pose = require("lib.pose")
 local Face = require("lib.face")
 local Radar = require("lib.radar")
+local Compass = require("lib.compass")
 
 local CMD_Q, STATE_Q = "twin_cmd", "twin_state"
 local TICK_MS = 50                 -- 20 Hz sensors, 10 Hz drawing
@@ -51,6 +52,18 @@ local strip, strip_err = nil, nil
 if led_mod then strip, strip_err = try(led_mod.new, LED_GPIO, LED_COUNT) end
 if not strip then hw_errors.leds = tostring(strip_err) end
 
+local storage = try(require, "storage")
+local CAL_DIR, CAL_FILE = "/nand/mosaico", "/nand/mosaico/compass.json"
+local mag_mod = try(require, "magnetometer")
+local mag, mag_err = nil, nil
+if mag_mod then mag, mag_err = try(mag_mod.new, { device = "magnetometer_1" }) end
+if not mag then hw_errors.compass = tostring(mag_err) end
+local calibration = "none"
+if mag and storage and try(storage.exists, CAL_FILE) then
+  local ok, cal = pcall(json.decode, try(storage.read_file, CAL_FILE) or "")
+  if ok and type(cal) == "table" and pcall(mag.calibration_set, mag, cal) then calibration = "loaded" end
+end
+
 local screen = display.open()
 local info = screen:info()
 local W, H = info.width, info.height
@@ -71,6 +84,8 @@ local st = {
   light_raw = nil,
   events = {},
   seq = 0,
+  heading = nil,
+  calibrating_until = 0,
 }
 
 local function push_event(kind, now)
@@ -109,6 +124,10 @@ local function handle(msg, now)
     st.verdict = cmd.verdict
     st.verdict_until = now + RESULT_MS
     leds(LEVEL_RGB[cmd.verdict.level] or LEVEL_RGB.unknown)
+  elseif cmd.cmd == "calibrate" and mag then
+    pcall(mag.calibration_reset, mag)
+    st.calibrating_until = now + math.max(5, math.min(60, tonumber(cmd.seconds) or 20)) * 1000
+    calibration = "collecting"
   elseif cmd.cmd == "clear" then
     st.verdict, st.verdict_until = nil, 0
     leds(nil)
@@ -127,6 +146,31 @@ local function read_imu(now)
     push_event(state, now)
     if state == "lifted" then st.focus_until = now + FOCUS_MS end
   end
+end
+
+local function read_compass(now)
+  if not mag then return end
+  if st.calibrating_until > 0 then
+    if now < st.calibrating_until then
+      pcall(mag.calibration_add_sample, mag)
+    else
+      st.calibrating_until = 0
+      local ok, cal = pcall(mag.calibration_finish, mag)
+      if ok and type(cal) == "table" then
+        calibration = "done"
+        if storage then
+          pcall(storage.mkdir, CAL_DIR)
+          pcall(storage.write_file, CAL_FILE, json.encode({ hard_iron = cal.hard_iron, soft_iron = cal.soft_iron }))
+        end
+      else
+        calibration = "failed: " .. tostring(cal)
+      end
+    end
+  end
+  local sample = try(mag.read, mag)
+  if not sample or not sample.magnetic then return end
+  local a = st.accel or {}
+  st.heading = Compass.heading(sample.magnetic.x, sample.magnetic.y, sample.magnetic.z, a.x, a.y, a.z)
 end
 
 local function read_slow()
@@ -202,7 +246,9 @@ local function publish(now)
       accel = st.accel,
       motion = st.motion ~= nil and { detected = st.motion } or nil,
       light = st.light ~= nil and { percent = st.light, raw = st.light_raw } or nil,
+      heading = st.heading,
     },
+    compass = mag and { calibration = calibration } or nil,
     events = st.events,
     hw_errors = hw_errors,
     view = st.view,
@@ -230,6 +276,7 @@ local ok, err = xpcall(function()
     end
     read_imu(now)
     if tick % 5 == 0 then read_slow() end
+    if st.calibrating_until > 0 or tick % 5 == 2 then read_compass(now) end
     if tick % 2 == 0 then draw(now) end
     if tick % 5 == 0 then publish(now) end
     tick = tick + 1
@@ -243,6 +290,7 @@ if imu then pcall(imu.close, imu) end
 if ldr then pcall(ldr.close, ldr) end
 if strip then pcall(strip.close, strip) end
 if pir_ok then pcall(gpio.close, PIR_GPIO) end
+if mag then pcall(mag.close, mag) end
 if not ok then
   print("[twin-ui] " .. tostring(err))
   error(err)

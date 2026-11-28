@@ -12,10 +12,11 @@ function Radar.radius_frac(rssi)
   return math.max(0.06, math.min(1.0, f))
 end
 
+-- 0 degrees at the top, clockwise (docs/contracts.md, section 1), as in the web radar.
 function Radar.position(node, cx, cy, radius)
   local a = math.rad(tonumber(node.angle) or 0)
   local d = radius * Radar.radius_frac(tonumber(node.rssi) or Radar.RSSI_FAR)
-  return cx + math.floor(d * math.cos(a)), cy + math.floor(d * math.sin(a))
+  return cx + math.floor(d * math.sin(a) + 0.5), cy - math.floor(d * math.cos(a) + 0.5)
 end
 
 function Radar.draw(screen, color, state, cx, cy, radius)

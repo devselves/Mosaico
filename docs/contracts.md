@@ -59,6 +59,9 @@ The single picture of the device that every screen draws. TypeScript source of t
 Rules:
 - **The environment and radar fields are owned by the device lane and will change.** The UI renders what is present and skips what is missing; a missing field is not an error.
 - **Radar `id` is a short label, never the raw Bluetooth address.** The angle is for drawing only: BLE gives no bearing.
+- **Radar drawing, the same everywhere** (panvim, device, web): `angle` in degrees, 0 at the top, clockwise; distance from the centre = clamp((−30 − rssi) / 70, 0.06, 1) of the outer radius (reapan's formula), so the −50, −70 and −90 dBm rings sit at 0.29, 0.57 and 0.86.
+- **A field the device cannot read is missing, not null.** The device's JSON encoder drops nil values, so `device.battery` (no battery reading in Lua) and any sensor that failed are absent. Treat missing as unknown (`typeof x === 'number'`), and normalise in the server proxy (#9).
+- `environment.heading` is the compass heading in degrees (0 = magnetic north, clockwise), tilt-compensated; it is only trustworthy after a calibration spin (`POST /api/lua/twin/calibrate`), and `compass.calibration` says whether one was done.
 - **A food result reports what the product data and the label say.** Never "this is halal" or "this is healthy"; show the halal text or logo the label carries, and the numbers.
 
 ## 2. Face moods
@@ -105,6 +108,7 @@ One long-running Lua job on the ESP-Mosaico, using the firmware's `http_server` 
 | `POST /api/lua/twin/radar` | `{ "rings": [...], "nodes": [...] }` | `204`; nodes beyond about 2 KB of JSON are dropped |
 | `POST /api/lua/twin/verdict` | a `Verdict` | `204`; shown for 30 s (face, kcal, LEDs) |
 | `POST /api/lua/twin/clear` | `{}` | `204`; clears the shown result |
+| `POST /api/lua/twin/calibrate` | `{ "seconds"?: 5-60 }` | `204`; turn the device slowly through every direction for that long (default 20 s); the result is saved on the device |
 | `POST /api/lua/twin/capture` | `{ "width"?: 320-1280 }` | `{ ok, path, bytes, width, height }`, about 4.4 s at the default 1280 wide, 2.6 s at 640; then fetch the JPEG with `GET /files/captures/latest.jpg` (the Lua HTTP server cuts binary bodies, the file API does not) |
 
 `503` with `{ ok: false, error }` means the UI job or the camera is not available. The device has no HTTP client, so it never calls the web app; the web app polls `state` (keeping the last `seq` it saw) and acts on its `events`. The device's own web UI has no login, so no secret, token or member code is ever sent to it. Verified behaviour and gotchas: [device.md](device.md#verified-on-our-unit-2026-11-28).

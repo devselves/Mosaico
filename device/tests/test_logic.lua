@@ -112,10 +112,25 @@ do
   }, 240, 240, 200)
   check(n == 2, "two nodes drawn")
   check(count(s.calls, "stroke_circle") == 3, "three rings")
-  local x1 = Radar.position({ rssi = -48, angle = 0 }, 240, 240, 200)
-  local x2 = Radar.position({ rssi = -90, angle = 0 }, 240, 240, 200)
-  check(x1 < x2, "a stronger signal sits closer to the centre")
+  local _, y1 = Radar.position({ rssi = -48, angle = 0 }, 240, 240, 200)
+  local _, y2 = Radar.position({ rssi = -90, angle = 0 }, 240, 240, 200)
+  check(y1 > y2, "a stronger signal sits closer to the centre, and angle 0 points up")
+  local xr, yr = Radar.position({ rssi = -70, angle = 90 }, 240, 240, 200)
+  check(xr > 240 and yr == 240, "angle 90 points right (clockwise)")
   check(Radar.draw(fake_screen(), color, nil, 240, 240, 200) == 0, "no radar state draws empty rings")
+end
+
+-- Compass ---------------------------------------------------------------------
+do
+  local Compass = require("compass")
+  -- Flat (gravity on +z), field pointing along +x: heading 0; along -y: 90 (east, clockwise).
+  check(Compass.heading(30, 0, -40, 0, 0, 1) == 0, "field along +x reads 0")
+  check(Compass.heading(0, -30, -40, 0, 0, 1) == 90, "field along -y reads 90")
+  check(Compass.heading(-30, 0, -40, 0, 0, 1) == 180, "field along -x reads 180")
+  check(Compass.heading(0, 0, 0, 0, 0, 1) == nil, "no field, no heading")
+  -- A small tilt barely changes the heading.
+  local h = Compass.heading(30, 0, -40, 0.1, 0.0, 0.995)
+  check(h and (h <= 15 or h >= 345), "a 6 degree tilt keeps the heading near 0, got " .. tostring(h))
 end
 
 if failures > 0 then

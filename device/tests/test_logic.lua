@@ -102,6 +102,45 @@ do
   check(p.tilt > 18, "the attitude followed the tilt, got " .. string.format("%.1f", p.tilt))
 end
 
+-- Pose: picked up, tilted 35 degrees towards a product and held there with a hand's tremor: aimed.
+do
+  local p, log = Pose.new(), {}
+  local t = run(p, 0, 2000, rest)
+  local start = t
+  t = run(p, t, t + 700, function(s)
+    local ang = math.rad(35) * math.min(1, (s - start / 1000) / 0.7)
+    return 0, math.sin(ang) * 1.003, math.cos(ang) * 1.003, 50, 0, 0
+  end, log)
+  check(first(log, "lifted", start), "tilting it up reads lifted")
+  local held = t
+  t = run(p, t, t + 1500, function(s)
+    local ang = math.rad(35)
+    local tremor = 0.004 * math.sin(s * 37)          -- about 0.004 g and 2 deg/s of hand tremor
+    return 0, math.sin(ang) * 1.003 + tremor, math.cos(ang) * 1.003, 2.0 * math.sin(s * 23), 1.0, 0
+  end, log)
+  local aimed = first(log, "aimed", held)
+  check(aimed and aimed - held <= 600, "held steady towards something reads aimed within 600 ms")
+  local n = 0
+  for _, e in ipairs(log) do if e.s == "aimed" then n = n + 1 end end
+  check(n == 1, "aimed fires once per motion, got " .. n)
+end
+
+-- Pose: lifted, then put back down flat: placed, never aimed (no scan of the table).
+do
+  local p, log = Pose.new(), {}
+  local t = run(p, 0, 2000, rest)
+  local start = t
+  -- Up 8 cm and back down in 1.2 s: z = 0.04 (1 - cos(2 pi t / 1.2)), so it ends where it started.
+  t = run(p, t, t + 1200, function(s)
+    local tau = s - start / 1000
+    return 0, 0, 1.003 + 0.04 * (2 * math.pi / 1.2) ^ 2 * math.cos(2 * math.pi * tau / 1.2) / G
+  end, log)
+  run(p, t, t + 2000, rest, log)
+  check(first(log, "lifted", start) or first(log, "moving", start), "the move registers")
+  check(not first(log, "aimed"), "put back down flat: never aimed")
+  check(first(log, "placed", start), "put back down: placed")
+end
+
 -- Pose: a 0.25 s free fall, then a 4 g impact: dropped.
 do
   local p, log = Pose.new(), {}

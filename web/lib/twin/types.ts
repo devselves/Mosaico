@@ -21,7 +21,7 @@ export interface DeviceInfo {
 }
 
 /** IMU-derived posture: lifted up (angkat), put down (letak), carried, or at rest. */
-export type Pose = 'lifted' | 'placed' | 'moving' | 'still';
+export type Pose = 'lifted' | 'aimed' | 'placed' | 'moving' | 'still' | 'dropped';
 
 export interface Vector3 {
   x: number;

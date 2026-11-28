@@ -45,7 +45,7 @@ export function deviceBase(): string | null {
   return base || null;
 }
 
-const POSES: readonly Pose[] = ['lifted', 'placed', 'moving', 'still'];
+const POSES: readonly Pose[] = ['lifted', 'aimed', 'placed', 'moving', 'still', 'dropped'];
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 

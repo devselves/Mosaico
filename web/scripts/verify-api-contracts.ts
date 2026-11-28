@@ -1194,7 +1194,8 @@ async function verifyDeviceVoiceBridge() {
     said.push({ url, body: String(init?.body) });
     return new Response(null, { status: 204 });
   }) as typeof fetch;
-  const { POST, GET } = createAudioHandlers(fakeDevice);
+  // The WAV path: no converter (as when ffmpeg is missing).
+  const { POST, GET } = createAudioHandlers(fakeDevice, async () => null);
   const upload = (body: BodyInit, type = 'audio/wav', session = true) =>
     POST(
       new NextRequest('http://localhost:3000/api/device/audio', {
@@ -1235,6 +1236,32 @@ async function verifyDeviceVoiceBridge() {
     assert((await fetchAudio('AAAAAAAAAAAAAAAAAAAAAA.wav')).status === 404, 'an unknown id should be 404');
     assert((await fetchAudio('../../etc.wav')).status === 404, 'a malformed id should be 404');
     assert((await fetchAudio(`${body.id}.mp3`)).status === 404, 'only .wav should be served');
+
+    // The MP3 path: with a converter, the device is given an .mp3 and the WAV is not kept.
+    const fakeMp3 = new Uint8Array([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0, 0xff, 0xfb]);
+    const withMp3 = createAudioHandlers(fakeDevice, async () => fakeMp3);
+    const mp3Res = await withMp3.POST(
+      new NextRequest('http://localhost:3000/api/device/audio', {
+        method: 'POST',
+        body: wav as BodyInit,
+        ...withSession({ headers: { 'content-type': 'audio/wav' } }),
+      }),
+    );
+    const mp3Body = await getJson(mp3Res);
+    assert(
+      mp3Res.status === 200 && mp3Body.url === `http://192.168.43.10:3000/api/device/audio/${mp3Body.id}.mp3`,
+      'with a converter the device should be sent an .mp3 (it cannot play WAV)',
+    );
+    const mp3Got = await withMp3.GET(
+      new NextRequest(`http://localhost:3000/api/device/audio/${mp3Body.id}.mp3`),
+      { params: Promise.resolve({ file: `${mp3Body.id}.mp3` }) },
+    );
+    assert(
+      mp3Got.status === 200 && mp3Got.headers.get('content-type') === 'audio/mpeg' && (await mp3Got.arrayBuffer()).byteLength === fakeMp3.byteLength,
+      'the .mp3 should be served as audio/mpeg',
+    );
+    assert((await fetchAudio(`${mp3Body.id}.wav`)).status === 404, 'an MP3 reply should not be served as .wav');
+    said.length = 1;
 
     const expiring = putAudio(new Uint8Array([1]), 0);
     assert(getAudio(expiring, 1000) !== null && getAudio(expiring, 5 * 60 * 1000 + 1) === null, 'a reply should expire after 5 minutes');

@@ -62,7 +62,7 @@ The sections below (Start Here, Patterns, Anti-Patterns, etc.) remain the canoni
 - `app/api/health/route.ts`: config health check (`200` ok, `503` misconfigured); never returns env values.
 - `app/api/chat/completions/route.ts`: optional OpenAI-compatible SSE proxy for a custom LLM (not wired by default).
 - `components/LandingPage.tsx`: Mosaico command-centre shell (header, voice area, Twin/Diet/Activity/Orbit panels), session bootstrap, RTM setup, provider wiring, and conversation lifecycle.
-- `components/CommandCentrePanel.tsx`: empty titled panel for the Twin, Diet, Activity and Orbit placeholders.
+- `components/CommandCentrePanel.tsx`: titled panel frame for the command centre.
 - `components/ConversationComponent.tsx`: RTC join, mic publication, `AgoraVoiceAI` init, transcript state, and renewals.
 - `components/QuickstartConversationLayout.tsx`: in-call header, transcript rail, and controls dock.
 - `components/QuickstartPipelineMetrics.tsx`: per-stage latency chips from `AGENT_METRICS`.
@@ -80,6 +80,8 @@ This quickstart is the base of Mosaico, a diet and health companion (see `../pla
 - `lib/twin/types.ts`: the twin state shared with the ESP-Mosaico. Environment and radar fields are optional and owned by the device lane.
 - `lib/twin/mock.ts`: mock twin state, so the app runs without the device.
 - `app/api/twin/route.ts`: `GET /api/twin`, mock only for now.
+- `lib/twin/format.ts`: `environmentRows`, which turns whatever environment fields are present into display rows and skips missing or partial ones.
+- `components/TwinPanel.tsx`: polls `GET /api/twin` every 2 s and renders device status, environment, nearby devices and the last verdict; keeps the last state when a poll fails.
 - New env vars (`MOSAICO_MOCK`, `DEVICE_BASE_URL`, `DEVSELF_URL`, `ANTHROPIC_API_KEY`) are server-side only and are listed in `env.local.example`.
 
 ## Patterns

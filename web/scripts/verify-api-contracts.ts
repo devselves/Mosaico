@@ -483,8 +483,67 @@ async function verifyHealthRoute() {
   }
 }
 
+async function verifyTwinRouteAndEnvironmentRows() {
+  const { GET: twin } = await import('../app/api/twin/route');
+  const { mockTwinState } = await import('../lib/twin/mock');
+  const { environmentRows, foodRows } = await import('../lib/twin/format');
+
+  const response = await twin();
+  const body = await getJson(response);
+  assert(response.status === 200, 'GET /api/twin should return 200');
+  assert(
+    response.headers.get('cache-control') === 'no-store',
+    'GET /api/twin should not be cached',
+  );
+  assert(body.version === 1, 'GET /api/twin should return twin version 1');
+
+  const full = mockTwinState().environment;
+  const fullRows = environmentRows(full);
+  assert(
+    fullRows.length === Object.keys(full).length,
+    'environmentRows should show every mock environment field',
+  );
+  for (const key of Object.keys(full) as (keyof typeof full)[]) {
+    const partial = { ...full };
+    delete partial[key];
+    const rows = environmentRows(partial);
+    assert(
+      rows.length === fullRows.length - 1,
+      `environmentRows should skip only the missing ${key} field`,
+    );
+  }
+  assert(environmentRows({}).length === 0, 'environmentRows({}) should be empty');
+  assert(environmentRows(undefined).length === 0, 'environmentRows(undefined) should be empty');
+  assert(
+    environmentRows({ light: {} as never, accel: { x: 1 } as never }).length === 0,
+    'environmentRows should skip partial device objects instead of throwing',
+  );
+
+  const food = mockTwinState().verdict?.food;
+  assert(food, 'the mock twin should carry a food result');
+  assert(
+    JSON.stringify(foodRows(food).map((r) => r.label)) ===
+      JSON.stringify(['Per serving', 'Per 100 g', 'Barcode', 'Source']),
+    'foodRows should show kcal per serving, per 100 g, barcode and source',
+  );
+  assert(
+    foodRows(food)[0].value === '120 kcal (28 g)',
+    'foodRows should put the serving size next to kcal per serving',
+  );
+  assert(
+    foodRows({ name: 'Plain', source: 'label' }).map((r) => r.label).join() === 'Source',
+    'foodRows should skip missing kcal, serving and barcode',
+  );
+  assert(foodRows(undefined).length === 0, 'foodRows(undefined) should be empty');
+  assert(
+    !foodRows(food).some((r) => /healthy|halal/i.test(r.value)),
+    'foodRows must never judge a product as healthy or halal',
+  );
+}
+
 async function main() {
   await verifyHealthRoute();
+  await verifyTwinRouteAndEnvironmentRows();
   await verifyGenerateAgoraTokenRoute();
   await verifyGenerateAgoraTokenReplacesZeroUid();
   await verifyChatCompletionsMissingEnv();

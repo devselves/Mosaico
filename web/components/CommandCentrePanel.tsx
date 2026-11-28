@@ -1,9 +1,12 @@
+import type { ReactNode } from 'react';
+
 type CommandCentrePanelProps = {
   title: string;
-  note: string;
+  note?: string;
+  children?: ReactNode;
 };
 
-export function CommandCentrePanel({ title, note }: CommandCentrePanelProps) {
+export function CommandCentrePanel({ title, note, children }: CommandCentrePanelProps) {
   return (
     <section
       aria-label={title}
@@ -12,7 +15,8 @@ export function CommandCentrePanel({ title, note }: CommandCentrePanelProps) {
       <h2 className="text-sm font-semibold tracking-wide text-foreground">
         {title}
       </h2>
-      <p className="text-sm text-muted-foreground">{note}</p>
+      {note && <p className="text-sm text-muted-foreground">{note}</p>}
+      {children}
     </section>
   );
 }

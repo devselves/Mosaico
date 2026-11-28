@@ -26,7 +26,8 @@ types/               Shared TypeScript route/component contracts
 ## Client Ownership (`components`)
 
 - `LandingPage.tsx`: Mosaico command-centre shell (header, voice area, Twin/Diet/Activity/Orbit panels), token/invite/RTM bootstrap, conversation mount/unmount.
-- `CommandCentrePanel.tsx`: empty titled panel used for Twin, Diet, Activity and Orbit until their tickets fill them.
+- `CommandCentrePanel.tsx`: titled panel frame (optional note, children); Diet, Activity and Orbit still use it empty.
+- `TwinPanel.tsx`: polls `GET /api/twin` every 2 s (no overlapping polls, stops on unmount), renders the twin state, keeps the last state with a stale notice when a poll fails.
 - `ConversationComponent.tsx`: RTC join, mic publish, toolkit init, transcript/metrics/issues state.
 - `QuickstartConversationLayout.tsx`: in-call framing and slots.
 - `QuickstartTranscriptPanel.tsx`: live transcript panel.
@@ -37,6 +38,7 @@ types/               Shared TypeScript route/component contracts
 
 - `chat-completions.ts`: server-side custom LLM SSE handler factory, shared by the route and contract tests.
 - `agora.ts`: default constants (`DEFAULT_AGENT_UID`).
+- `twin/format.ts`: `environmentRows`, display rows for whichever twin environment fields are present.
 - `conversation.ts`: transcript normalization, spacing cleanup, timestamp normalization, visualizer state mapping.
 
 ## Validation and Tooling

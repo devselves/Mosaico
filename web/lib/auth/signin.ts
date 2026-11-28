@@ -1,45 +1,63 @@
 import { randomBytes } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { createSession, isHttps, readCookie, setSessionCookie } from './session';
+import { createSession, isCrossSite, isLoopback, readCookie, secureCookies, setSessionCookie } from './session';
 
 // POST /api/auth/signin (docs/contracts.md section 5).
 //
-// devself locks this server's address for 15 minutes after 8 wrong codes, and
-// every member signs in from the same address, so this handler refuses before
-// devself ever sees an 8th: at most 5 wrong codes per browser and 7 in total
-// in any 15 minutes. Only devself's 401 counts as wrong.
+// devself counts wrong codes per address and locks the address for 15 minutes
+// at 8. Its count never decays: it resets only on a successful sign-in from
+// that address, or when a lock expires. Every member signs in from this
+// server's one address, so this handler mirrors that count and refuses before
+// devself ever sees an 8th wrong code:
+// - in total, 7 wrong codes since the last devself success or lock expiry;
+// - per browser, 5 wrong codes in 15 minutes (fairness between members).
+// Only devself's 401 counts as wrong.
 
-const WINDOW_MS = 15 * 60 * 1000;
+const BROWSER_WINDOW_MS = 15 * 60 * 1000;
 const PER_BROWSER = 5;
 const TOTAL = 7;
 const TIMEOUT_MS = 5000;
 const MAX_CODE_LENGTH = 512;
 const CLIENT_COOKIE = 'mosaico_client';
-/** Accepted only with MOSAICO_MOCK=1 and no DEVSELF_URL, so a configured server never takes it. */
+/** Accepted only with MOSAICO_MOCK=1, no DEVSELF_URL, and a request to this machine's loopback address. */
 export const MOCK_MEMBER_CODE = 'mock-member-code';
 const MOCK_MEMBER_NAME = 'Mock member';
 
-type Deps = { fetchImpl?: typeof fetch; now?: () => number };
+export type LimiterState = {
+  /** Wrong codes devself has counted since its last reset (as far as this server knows). */
+  wrong: number;
+  /** Attempts waiting on devself, counted as wrong until it answers. */
+  pending: number;
+  /** When devself's observed lock ends (ms), or 0. */
+  lockedUntil: number;
+  byBrowser: Map<string, number[]>;
+};
+
+export const newLimiterState = (): LimiterState => ({ wrong: 0, pending: 0, lockedUntil: 0, byBrowser: new Map() });
+
+const g = globalThis as typeof globalThis & { __mosaicoSignInLimiter?: LimiterState };
+/**
+ * One count per server process, on globalThis so a hot reload doesn't wipe it.
+ * ponytail: a full process restart does clear it while devself keeps its own
+ * count; persist it with the member store (#25) if restarts become common.
+ */
+const sharedState = () => (g.__mosaicoSignInLimiter ??= newLimiterState());
+
+type Deps = { fetchImpl?: typeof fetch; now?: () => number; state?: LimiterState };
 type Outcome =
-  | { kind: 'member'; name: string }
+  | { kind: 'member'; name: string; team?: boolean }
   | { kind: 'wrong' }
   | { kind: 'admin' }
   | { kind: 'locked'; retryAfter: number }
   | { kind: 'unavailable' };
 
-export function createSignInHandler({ fetchImpl = fetch, now = Date.now }: Deps = {}) {
-  const wrongByBrowser = new Map<string, number[]>();
-  const wrongTotal: number[] = [];
+const minutes = (seconds: number) => {
+  const m = Math.max(1, Math.ceil(seconds / 60));
+  return `${m} minute${m === 1 ? '' : 's'}`;
+};
 
-  // In place, so an attempt still waiting on devself keeps its slot in the same array.
-  const prune = (times: number[], t: number) => {
-    while (times.length && t - times[0] >= WINDOW_MS) times.shift();
-    return times;
-  };
-  const minutes = (seconds: number) => {
-    const m = Math.max(1, Math.ceil(seconds / 60));
-    return `${m} minute${m === 1 ? '' : 's'}`;
-  };
+export function createSignInHandler({ fetchImpl = fetch, now = Date.now, state }: Deps = {}) {
+  const limits = state ?? sharedState();
 
   async function askDevself(base: string, code: string): Promise<Outcome> {
     try {
@@ -53,9 +71,9 @@ export function createSignInHandler({ fetchImpl = fetch, now = Date.now }: Deps 
         return { kind: 'locked', retryAfter: Number(res.headers.get('retry-after')) || 900 };
       }
       if (!res.ok) return { kind: 'unavailable' };
-      const body = (await res.json()) as { role?: unknown; name?: unknown };
+      const body = (await res.json()) as { role?: unknown; name?: unknown; team?: unknown };
       if (body.role === 'member' && typeof body.name === 'string' && body.name.trim()) {
-        return { kind: 'member', name: body.name.trim() };
+        return { kind: 'member', name: body.name.trim(), ...(typeof body.team === 'boolean' ? { team: body.team } : {}) };
       }
       if (body.role === 'admin') return { kind: 'admin' };
       return { kind: 'unavailable' };
@@ -65,6 +83,14 @@ export function createSignInHandler({ fetchImpl = fetch, now = Date.now }: Deps 
   }
 
   return async function POST(request: NextRequest) {
+    // A page a member visits must not be able to spend the shared devself budget.
+    if (isCrossSite(request)) {
+      return NextResponse.json({ error: 'Cross-site request refused.' }, { status: 403 });
+    }
+    if (!(request.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) {
+      return NextResponse.json({ error: 'Send JSON.' }, { status: 415 });
+    }
+
     const t = now();
     const knownClient = readCookie(request, CLIENT_COOKIE);
     const client = knownClient && /^[\w-]{16,64}$/.test(knownClient) ? knownClient : randomBytes(16).toString('base64url');
@@ -75,7 +101,7 @@ export function createSignInHandler({ fetchImpl = fetch, now = Date.now }: Deps 
         res.cookies.set(CLIENT_COOKIE, client, {
           httpOnly: true,
           sameSite: 'strict',
-          secure: isHttps(request),
+          secure: secureCookies(),
           path: '/',
           maxAge: 24 * 60 * 60,
         });
@@ -92,48 +118,73 @@ export function createSignInHandler({ fetchImpl = fetch, now = Date.now }: Deps 
     }
     if (!code || code.length > MAX_CODE_LENGTH) return reply({ error: 'Enter your member code.' }, 400);
 
-    const mine = prune(wrongByBrowser.get(client) ?? [], t);
-    if (mine.length) wrongByBrowser.set(client, mine);
-    else wrongByBrowser.delete(client);
-    prune(wrongTotal, t);
-    const limited = mine.length >= PER_BROWSER ? mine : wrongTotal.length >= TOTAL ? wrongTotal : null;
-    if (limited) {
-      const wait = Math.max(1, Math.ceil((limited[0] + WINDOW_MS - t) / 1000));
-      console.warn('Sign-in refused: too many wrong codes');
-      return reply({ error: `Too many wrong codes. Try again in ${minutes(wait)}.` }, 429, {
+    // devself resets its count when its lock expires; so does this one.
+    if (limits.lockedUntil && t >= limits.lockedUntil) {
+      limits.lockedUntil = 0;
+      limits.wrong = 0;
+    }
+    if (limits.lockedUntil) {
+      const wait = Math.ceil((limits.lockedUntil - t) / 1000);
+      return reply({ error: `devself has paused sign-ins from this server. Try again in ${minutes(wait)}.` }, 429, {
         'Retry-After': String(wait),
       });
     }
 
+    const mine = (limits.byBrowser.get(client) ?? []).filter((x) => t - x < BROWSER_WINDOW_MS);
+    if (mine.length) limits.byBrowser.set(client, mine);
+    else limits.byBrowser.delete(client);
+    if (mine.length >= PER_BROWSER) {
+      const wait = Math.max(1, Math.ceil((mine[0] + BROWSER_WINDOW_MS - t) / 1000));
+      console.warn('Sign-in refused: too many wrong codes from one browser');
+      return reply({ error: `Too many wrong codes. Try again in ${minutes(wait)}.` }, 429, {
+        'Retry-After': String(wait),
+      });
+    }
+    if (limits.wrong + limits.pending >= TOTAL) {
+      // devself's count doesn't decay, so waiting doesn't help here: only a
+      // correct sign-in or the lock expiring resets it, and one more wrong code
+      // would lock every member out.
+      console.warn('Sign-in refused: the shared devself budget is used up');
+      return reply(
+        { error: 'Sign-in is paused on this server after too many wrong codes. Ask the person running Mosaico to restart it.' },
+        429,
+      );
+    }
+
     const base = process.env.DEVSELF_URL?.trim();
-    if (!base && process.env.MOSAICO_MOCK !== '1') {
+    const mock = !base && process.env.MOSAICO_MOCK === '1' && isLoopback(request);
+    if (!base && !mock) {
       return reply({ error: "Sign-in isn't set up on this server (DEVSELF_URL)." }, 503);
     }
 
-    // Count this attempt as wrong while devself decides, so attempts sent at the
-    // same moment can't all pass the check above; give the slot back unless it was wrong.
+    // Hold this attempt as wrong while devself decides, so attempts sent at the
+    // same moment can't all pass the checks above.
+    limits.pending++;
     mine.push(t);
-    wrongByBrowser.set(client, mine);
-    wrongTotal.push(t);
-    const release = () => {
-      for (const times of [mine, wrongTotal]) {
-        const i = times.lastIndexOf(t);
-        if (i >= 0) times.splice(i, 1);
-      }
-      if (!mine.length && wrongByBrowser.get(client) === mine) wrongByBrowser.delete(client);
-    };
-
-    const outcome: Outcome = !base
-      ? code === MOCK_MEMBER_CODE
-        ? { kind: 'member', name: MOCK_MEMBER_NAME }
-        : { kind: 'wrong' }
-      : await askDevself(base, code);
-    if (outcome.kind !== 'wrong') release();
+    limits.byBrowser.set(client, mine);
+    let outcome: Outcome;
+    try {
+      outcome = mock
+        ? code === MOCK_MEMBER_CODE
+          ? { kind: 'member', name: MOCK_MEMBER_NAME }
+          : { kind: 'wrong' }
+        : await askDevself(base as string, code);
+    } finally {
+      limits.pending--;
+    }
+    if (outcome.kind === 'wrong') {
+      limits.wrong++;
+    } else {
+      const i = mine.lastIndexOf(t);
+      if (i >= 0) mine.splice(i, 1);
+      if (!mine.length && limits.byBrowser.get(client) === mine) limits.byBrowser.delete(client);
+    }
 
     switch (outcome.kind) {
       case 'member': {
+        limits.wrong = 0; // devself resets its count on a successful sign-in
         const res = reply({ name: outcome.name }, 200);
-        setSessionCookie(res, request, createSession(outcome.name, code));
+        setSessionCookie(res, createSession(outcome.name, code, Date.now(), outcome.team));
         console.info('Sign-in: member signed in');
         return res;
       }
@@ -141,8 +192,10 @@ export function createSignInHandler({ fetchImpl = fetch, now = Date.now }: Deps 
         console.warn('Sign-in: wrong code');
         return reply({ error: "That code wasn't recognised." }, 401);
       case 'admin':
+        limits.wrong = 0; // still a successful authentication for devself
         return reply({ error: 'Use your member code, not the admin token.' }, 403);
       case 'locked':
+        limits.lockedUntil = t + outcome.retryAfter * 1000;
         console.warn('Sign-in: devself has locked this address');
         return reply(
           { error: `devself has paused sign-ins from this server. Try again in ${minutes(outcome.retryAfter)}.` },

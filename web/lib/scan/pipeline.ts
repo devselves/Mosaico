@@ -2,9 +2,11 @@ import { NextResponse } from 'next/server';
 import { requireSession } from '@/lib/auth/session';
 import { deviceBase } from '@/lib/device/client';
 import { createBarcodeLookup } from '@/lib/food/barcode';
-import { addEntry, listEntries, type FoodLogEntry } from '@/lib/food/log';
+import { buildProgress } from '@/lib/diet/progress';
+import { addEntry, type FoodLogEntry } from '@/lib/food/log';
+import { createActivitySource } from '@/lib/strava/activities';
 import { mockTwinState } from '@/lib/twin/mock';
-import type { FoodItem, Verdict } from '@/lib/twin/types';
+import type { FoodItem, Verdict, VerdictLevel } from '@/lib/twin/types';
 
 // The scan (#32): the device's camera captures the product, the local
 // processor on the Mac reads its barcode or nutrition label, the barcode is
@@ -53,15 +55,36 @@ export function fromLabel(reading: ProcessorReading): FoodItem | null {
   };
 }
 
+/**
+ * Impact on today's budget (contract section 1): the item's share of what was
+ * left before it. Unknown without a budget or a kcal figure.
+ */
+export function budgetImpact(kcal: number | undefined, remainingBefore: number | null): { level: VerdictLevel; share?: number } {
+  if (kcal === undefined || remainingBefore === null) return { level: 'unknown' };
+  if (remainingBefore <= 0) return { level: 'high' };
+  const share = kcal / remainingBefore;
+  return { level: share >= 0.25 ? 'high' : share >= 0.1 ? 'medium' : 'low', share };
+}
+
 /** The scan result in the twin's Verdict shape (contract section 1). */
-export function toVerdict(item: FoodItem | null, todayKcal: number, logged: boolean, capturedAt: string, imageUrl?: string): Verdict {
-  const base = { kind: 'food' as const, level: 'unknown' as const, capturedAt, ...(imageUrl ? { imageUrl } : {}) };
+export function toVerdict(
+  item: FoodItem | null,
+  todayKcal: number,
+  logged: boolean,
+  capturedAt: string,
+  imageUrl?: string,
+  remainingBefore: number | null = null,
+): Verdict {
+  const impact = budgetImpact(item?.kcalPerServing, remainingBefore);
+  const base = { kind: 'food' as const, level: impact.level, capturedAt, ...(imageUrl ? { imageUrl } : {}) };
   if (!item) {
     return { ...base, summary: "Couldn't read a barcode or a nutrition label.", signals: [`today so far: ${Math.round(todayKcal)} kcal`] };
   }
   const signals: string[] = [];
   if (item.kcalPerServing !== undefined) signals.push(`${Math.round(item.kcalPerServing)} kcal per serving`);
   if (item.kcalPer100g !== undefined) signals.push(`${Math.round(item.kcalPer100g)} kcal per 100 g`);
+  if (impact.share !== undefined) signals.push(`${Math.round(impact.share * 100)}% of today's remaining budget`);
+  else if (impact.level === 'high' && remainingBefore !== null) signals.push("today's budget was already used");
   signals.push(`today so far: ${Math.round(todayKcal)} kcal`);
   if (!logged) signals.push('not logged: no kcal per serving');
   const amount =
@@ -77,6 +100,7 @@ type Deps = { fetchImpl?: typeof fetch; now?: () => Date };
 
 export function createScanHandler({ fetchImpl = fetch, now = () => new Date() }: Deps = {}) {
   const lookup = createBarcodeLookup({ fetchImpl });
+  const activitiesFor = createActivitySource({ fetchImpl });
   let busyUntil = 0; // ms; Infinity while a scan runs
   const json = (body: unknown, status = 200) =>
     NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -157,8 +181,10 @@ export function createScanHandler({ fetchImpl = fetch, now = () => new Date() }:
     if (item?.kcalPerServing !== undefined) {
       entry = addEntry(member, { at: t.toISOString(), food: item, servings: 1, kcal: item.kcalPerServing, source: 'device' });
     }
-    const today = listEntries(member, startOfKlDay(t)).reduce((sum, e) => sum + e.kcal, 0);
-    const verdict = toVerdict(item, today, Boolean(entry), t.toISOString(), mock ? undefined : '/api/device/capture/latest');
+    const progress = buildProgress(member, 7, t, await activitiesFor(member));
+    // What was left before this item: the remaining figure already counts it.
+    const remainingBefore = progress.today.remaining === null ? null : progress.today.remaining + (entry?.kcal ?? 0);
+    const verdict = toVerdict(item, progress.today.eaten, Boolean(entry), t.toISOString(), mock ? undefined : '/api/device/capture/latest', remainingBefore);
     lastScans.set(member, verdict);
 
     if (!mock) {

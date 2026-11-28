@@ -1736,7 +1736,75 @@ async function verifyStravaActivities() {
   }
 }
 
+async function verifyDietProgress() {
+  const { mkdtempSync, rmSync } = await import('fs');
+  const { tmpdir } = await import('os');
+  const { join } = await import('path');
+  const { GET: diet } = await import('../app/api/diet/route');
+  const { PUT: putBudget } = await import('../app/api/diet/budget/route');
+  const { buildProgress, klDay, remaining } = await import('../lib/diet/progress');
+  const { budgetImpact } = await import('../lib/scan/pipeline');
+  const { listEntries } = await import('../lib/food/log');
+  const { closeDataDb } = await import('../lib/data/db');
+  const { createSession, SESSION_COOKIE: COOKIE } = await import('../lib/auth/session');
+
+  assert(remaining(2000, 1500, 300) === 800 && remaining(null, 1500, 300) === null, 'left = budget - eaten + burned');
+  assert(klDay(new Date('2026-11-28T17:00:00Z')) === '2026-11-29', 'days are counted in Kuala Lumpur');
+  assert(budgetImpact(500, 1000).level === 'high' && budgetImpact(150, 1000).level === 'medium' && budgetImpact(50, 1000).level === 'low', 'impact should follow the share of what was left');
+  assert(budgetImpact(50, 0).level === 'high' && budgetImpact(50, null).level === 'unknown' && budgetImpact(undefined, 1000).level === 'unknown', 'no budget or no kcal is unknown; nothing left is high');
+
+  const dir = mkdtempSync(join(tmpdir(), 'mosaico-diet-'));
+  const keys = ['MOSAICO_DATA_DIR', 'MOSAICO_MOCK'] as const;
+  const env = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  process.env.MOSAICO_DATA_DIR = dir;
+  process.env.MOSAICO_MOCK = '1';
+  const carol = `${COOKIE}=${createSession('Carol', 'c-code')}`;
+  const get = (q: string, cookie: string | null = carol) =>
+    diet(new NextRequest(`http://localhost:3000/api/diet${q}`, { headers: cookie ? { cookie } : {} }));
+  const put = (body: string, cookie = carol, headers: Record<string, string> = {}) =>
+    putBudget(new NextRequest('http://localhost:3000/api/diet/budget', { method: 'PUT', body, headers: { cookie, 'content-type': 'application/json', ...headers } }));
+
+  try {
+    assert((await get('?days=7', null)).status === 401, 'diet progression should need a session');
+    assert((await get('?days=14')).status === 400, 'only 7 or 30 days');
+
+    type P = { budget: number | null; days: { date: string; eaten: number; burned: number }[]; today: { eaten: number; burned: number; remaining: number | null; items: { kcal: number }[] }; strava: string };
+    const week = (await getJson(await get('?days=7'))) as unknown as P;
+    const month = (await getJson(await get('?days=30'))) as unknown as P;
+    assert(week.days.length === 7 && month.days.length === 30, 'the chart should have 7 and 30 days');
+    assert(week.days[6].date === klDay(new Date()), 'the last day should be today in Kuala Lumpur');
+    assert(week.days.filter((d) => d.eaten > 0).length >= 6 && week.days.some((d) => d.burned > 0), 'with mock data both lines should have values');
+    assert(week.strava === 'linked' && week.budget === null && week.today.remaining === null, 'no budget means no remaining figure');
+
+    assert((await put('{"dailyKcal": 100}')).status === 400 && (await put('{"dailyKcal": 2000.5}')).status === 400, 'the budget is a whole number from 500 to 6000');
+    assert((await put('{"dailyKcal": 2000}', carol, { origin: 'https://evil.example' })).status === 403, 'a cross-site budget change should be refused');
+    assert((await put('{"dailyKcal": 2000}')).status === 200, 'a valid budget should be saved');
+
+    const withBudget = (await getJson(await get('?days=7'))) as unknown as P;
+    const loggedToday = withBudget.today.items.reduce((s, e) => s + e.kcal, 0);
+    assert(Math.round(loggedToday) === withBudget.today.eaten, "today's eaten should match today's log entries");
+    assert(withBudget.today.remaining === 2000 - withBudget.today.eaten + withBudget.today.burned, "today's remaining budget should match the log");
+
+    const dave = `${COOKIE}=${createSession('Dave', 'd-code')}`;
+    assert(((await getJson(await get('?days=7', dave))) as unknown as P).budget === null, "one member's budget is theirs alone");
+
+    // Burned comes only from linked Strava; the shape holds without it.
+    const p = buildProgress('Carol', 7, new Date(), { kind: 'unlinked' });
+    assert(p.strava === 'unlinked' && p.days.every((d) => d.burned === 0), 'without Strava nothing is burned');
+    assert(listEntries('Carol', new Date(Date.now() - 8 * 86_400_000)).length > 0, 'the mock log should have entries');
+    assert((await put('{"dailyKcal": null}')).status === 200 && ((await getJson(await get('?days=7'))) as unknown as P).budget === null, 'the budget can be cleared');
+  } finally {
+    closeDataDb();
+    rmSync(dir, { recursive: true, force: true });
+    for (const k of keys) {
+      if (env[k] === undefined) delete process.env[k];
+      else process.env[k] = env[k];
+    }
+  }
+}
+
 async function main() {
+  await verifyDietProgress();
   await verifyStravaActivities();
   await verifyStravaLink();
   await verifyScan();

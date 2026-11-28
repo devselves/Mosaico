@@ -108,6 +108,14 @@ Member only. `200 { "linked", "activities": [{ "id", "type", "start", "distanceM
 - The list is cached 15 minutes per member. When Strava is busy or failing, the last list is served with `stale: true`; with none cached, it's `503` (busy) or `502`.
 - A member who isn't linked gets `linked: false` and no activities.
 
+### `GET /api/diet?days=7|30`, `PUT /api/diet/budget`
+
+- Progress (member only): `{ "budget", "days": [{ "date", "eaten", "burned" }], "today": { "date", "eaten", "burned", "remaining", "items" }, "strava": "linked" | "unlinked" | "unavailable" }`.
+  - Days are Asia/Kuala_Lumpur dates, oldest first, ending today.
+  - `remaining` = budget − eaten + burned, or `null` without a budget.
+  - `400` unless `days` is 7 or 30.
+- Budget (member only; `403` cross-site): `{ "dailyKcal": 500..6000 | null }` → `{ "budget" }`. `null` clears it.
+
 ### `GET /api/food/log`, `POST /api/food/log`
 
 The session member's food log (docs/contracts.md section 6). `401` without a session.

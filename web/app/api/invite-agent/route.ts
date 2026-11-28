@@ -10,7 +10,8 @@ import {
 } from 'agora-agents';
 import { ClientStartRequest, AgentResponse } from '@/types/conversation';
 import { DEFAULT_AGENT_UID } from '@/lib/agora';
-import { requireSession } from '@/lib/auth/session';
+import { SESSION_COOKIE, readCookie, requireSession } from '@/lib/auth/session';
+import { createCallKey } from '@/lib/agent/store';
 
 // System prompt that defines the agent's personality and behavior.
 // Swap this out to change what the agent talks about.
@@ -50,6 +51,7 @@ function requireEnv(name: string): string {
 export async function POST(request: NextRequest) {
   const session = requireSession(request);
   if (session instanceof NextResponse) return session;
+  const member = session.name; // `session` is reused below for the Agora agent session
 
   try {
     // --- 1. Parse request ---
@@ -73,6 +75,25 @@ export async function POST(request: NextRequest) {
 
     // AgoraClient authenticates API calls to the Agora Conversational AI service.
     // area: change to Area.EU or Area.AP for European or Asia-Pacific deployments.
+    // Our own model route (knows the member, can use the device camera), when this app is
+    // reachable from Agora's cloud (MOSAICO_PUBLIC_URL, for example a Cloudflare tunnel) and
+    // the processor is set. Otherwise Agora's resold model, which knows nothing about them.
+    const publicUrl = process.env.MOSAICO_PUBLIC_URL?.trim().replace(/\/+$/, '');
+    const sessionId = readCookie(request, SESSION_COOKIE);
+    const ownModel = Boolean(publicUrl && sessionId && process.env.PROCESSOR_URL?.trim() && process.env.PROCESSOR_TOKEN?.trim());
+    const firstName = member.split(/\s+/)[0];
+    const greeting = ownModel ? `Hi ${firstName}, I'm Mosaico. Ask me about your day, or show me what you picked.` : GREETING;
+    const ownLlm = ownModel
+      ? new OpenAI({
+          apiKey: createCallKey(member, sessionId as string),
+          url: `${publicUrl}/api/agent/llm/chat/completions`,
+          model: 'mosaico-claude-code',
+          greetingMessage: greeting,
+          failureMessage: 'Please wait a moment.',
+          maxHistory: 15,
+        })
+      : null;
+
     const client = new AgoraClient({
       area: Area.US,
       appId,
@@ -84,7 +105,7 @@ export async function POST(request: NextRequest) {
     const agent = new Agent({
       client,
       instructions: AGENT_PROMPT,
-      greeting: GREETING,
+      greeting,
       failureMessage: 'Please wait a moment.',
       maxHistory: 50,
       // VAD controls how the agent detects the start and end of a user's turn.
@@ -134,6 +155,7 @@ export async function POST(request: NextRequest) {
         // }),
       )
       .withLlm(
+        ownLlm ??
         new OpenAI({
           model: 'gpt-4o-mini',
           greetingMessage: GREETING,

@@ -1,0 +1,143 @@
+import { NextResponse } from 'next/server';
+import { randomUUID } from 'crypto';
+import { SESSION_COOKIE } from '@/lib/auth/session';
+import { createActivitySource } from '@/lib/strava/activities';
+import { createScanHandler } from '@/lib/scan/pipeline';
+import { buildMemberContext } from './context';
+import { callFor } from './store';
+
+// The voice agent's model (#8), with no model API key: Agora's cloud calls this
+// OpenAI-compatible route, and it answers with Claude through Claude Code on
+// the Mac (the processor's /v1/ask, contract section 7). Each turn it is given
+// what the app knows about the member, and when the member asks about what
+// they are holding it uses the device camera first (the scan pipeline).
+
+const ASK_TIMEOUT_MS = 60_000;
+const MAX_TURNS = 8;
+
+export const SYSTEM = `You are Mosaico, a friendly diet and health companion speaking aloud in a voice call. The person carries a small Mosaico device with a camera.
+Answer in one or two short plain sentences: no lists, no markdown, no emoji. Say numbers the way people speak them.
+You are given what the app knows about this person (their budget, food log, habits, activity) and, when they hold something up, what the device camera read. Use it: be specific to them, and never invent a number that is not in it. If something is unknown, say so.
+Report what a label or product data says; never say a food is healthy or halal yourself. You are not a doctor: for medical conditions, allergies, pregnancy or eating disorders, suggest a professional. Be warm, never shaming. The speech-to-text may mishear; if the request makes no sense, ask them to repeat it.`;
+
+/** True when the person is asking about the thing in front of the camera. */
+export function wantsCamera(text: string): boolean {
+  return /\b(scan\w*|what(?:'s| is) (?:this|that|it)|(?:this|that) (?:one|drink|food|can|bottle|snack|thing)|how many (?:calories|kcal)|calories? (?:in|is|are)|kcal (?:in|is)|is (?:this|that|it)\b|in (?:this|that|it)\b|look at|see (?:this|that)|can you see|take a (?:look|photo|picture)|use (?:the|your) camera)\b/i.test(
+    text,
+  );
+}
+
+type Message = { role?: unknown; content?: unknown };
+
+/** Plain text of a message whose content is a string or OpenAI-style parts. */
+export function textOf(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text : ''))
+      .join(' ');
+  }
+  return '';
+}
+
+/** The prompt for one turn: who they are, what the camera read, the recent talk, the new request. */
+export function buildPrompt(context: string, messages: Message[], camera: string | null): string {
+  const turns = messages
+    .filter((m) => m.role === 'user' || m.role === 'assistant')
+    .map((m) => ({ role: m.role as string, text: textOf(m.content).trim().slice(0, 600) }))
+    .filter((m) => m.text);
+  const last = turns[turns.length - 1];
+  const history = turns.slice(-MAX_TURNS - 1, -1);
+  const parts = [`WHAT THE APP KNOWS ABOUT THEM\n${context}`];
+  if (camera) parts.push(`WHAT THE DEVICE CAMERA JUST READ\n${camera}`);
+  if (history.length) parts.push(`THE CONVERSATION SO FAR\n${history.map((m) => `${m.role === 'user' ? 'Them' : 'You'}: ${m.text}`).join('\n')}`);
+  parts.push(`THEY JUST SAID\n${last?.role === 'user' ? last.text : '(nothing yet: greet them by name in one sentence)'}`);
+  return parts.join('\n\n');
+}
+
+type Deps = { fetchImpl?: typeof fetch; scan?: (request: Request) => Promise<Response>; now?: () => Date };
+
+export function createAgentLlmHandler({ fetchImpl = fetch, scan, now = () => new Date() }: Deps = {}) {
+  const runScan = scan ?? createScanHandler({ fetchImpl });
+  const activitiesFor = createActivitySource({ fetchImpl });
+
+  /** Use the device camera through the scan pipeline, as the member; returns what it read, in words. */
+  async function lookThroughCamera(sessionId: string): Promise<string> {
+    try {
+      const res = await runScan(
+        new Request('http://localhost/api/scan', { method: 'POST', headers: { cookie: `${SESSION_COOKIE}=${sessionId}` } }),
+      );
+      const body = (await res.json()) as { verdict?: { summary?: string; signals?: string[]; food?: unknown }; entry?: unknown; error?: string };
+      if (!res.ok || !body.verdict) return `The camera could not be used: ${body.error ?? 'unknown problem'}`;
+      if (!body.verdict.food) return 'The camera took a photo but no barcode or nutrition label could be read. Ask them to hold it closer and steady, barcode facing the camera.';
+      return `${body.verdict.summary} ${(body.verdict.signals ?? []).join('; ')}. ${body.entry ? 'It was added to their food log.' : 'It was not logged.'}`;
+    } catch {
+      return 'The camera could not be reached.';
+    }
+  }
+
+  return async function POST(request: Request) {
+    const auth = request.headers.get('authorization') ?? '';
+    const call = callFor(auth.startsWith('Bearer ') ? auth.slice(7).trim() : null);
+    if (!call) return NextResponse.json({ error: 'Unknown or expired call key.' }, { status: 401 });
+
+    const processor = process.env.PROCESSOR_URL?.trim().replace(/\/+$/, '');
+    const token = process.env.PROCESSOR_TOKEN?.trim();
+    if (!processor || !token) return NextResponse.json({ error: 'PROCESSOR_URL and PROCESSOR_TOKEN must be set.' }, { status: 503 });
+
+    let body: { messages?: Message[]; model?: unknown };
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    const said = textOf(lastUser?.content);
+    const look = wantsCamera(said);
+
+    const encoder = new TextEncoder();
+    const id = `chatcmpl-${randomUUID()}`;
+    const created = Math.floor(Date.now() / 1000);
+    const chunk = (delta: Record<string, unknown>, finish: string | null = null) =>
+      encoder.encode(
+        `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: 'mosaico-claude-code', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`,
+      );
+
+    const stream = new ReadableStream({
+      async start(controller) {
+        controller.enqueue(chunk({ role: 'assistant', content: '' }));
+        let answer: string;
+        try {
+          let camera: string | null = null;
+          if (look) {
+            // Spoken at once, so the person hears something while the photo is taken and read.
+            controller.enqueue(chunk({ content: 'Let me take a look. ' }));
+            camera = await lookThroughCamera(call.sessionId);
+          }
+          const context = buildMemberContext(call.member, now(), await activitiesFor(call.member));
+          const res = await fetchImpl(`${processor}/v1/ask`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ system: SYSTEM, prompt: buildPrompt(context, messages, camera) }),
+            signal: AbortSignal.timeout(ASK_TIMEOUT_MS),
+            cache: 'no-store',
+          });
+          const data = (await res.json()) as { text?: unknown };
+          answer = res.ok && typeof data.text === 'string' && data.text.trim() ? data.text.trim() : 'Sorry, I could not think of an answer just now.';
+        } catch (error) {
+          console.error('Agent LLM failed:', error instanceof Error ? error.message : error);
+          answer = 'Sorry, I lost my train of thought. Please ask again.';
+        }
+        controller.enqueue(chunk({ content: answer }));
+        controller.enqueue(chunk({}, 'stop'));
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    return new NextResponse(stream, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' },
+    });
+  };
+}

@@ -1,0 +1,10 @@
+# mosaico panel keys. Format: key<TAB>label<TAB>action<TAB>argument
+# Sections: [global] behind Space, [direct] bare keys, [row] needs a
+# matching row under the cursor, [digits] number keys.
+# `panvim schema --json` lists every action. `panvim audit` checks this file.
+#
+# Lowercase = read-only, UPPERCASE = it writes. That is not decoration:
+# a panel is ambient and its keys are one keystroke from the cursor, so
+# audit rejects a writing command on a bare [direct] key.
+[global]
+q	quit	quit	

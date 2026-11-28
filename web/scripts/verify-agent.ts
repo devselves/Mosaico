@@ -134,6 +134,22 @@ async function main() {
   assert(scanCount() === 3, 'a scan from a moment ago is used instead of scanning again');
   assert(asked[asked.length - 1].prompt.includes('Chocolate malt drink 3-in-1') && asked[asked.length - 1].prompt.includes('do not log it again'), 'the earlier scan reaches the model, as already logged');
 
+  // The local summary for tools on this Mac: loopback and token only, and no member data until the device is linked.
+  const { createLocalSummaryHandler } = await import('../lib/local/summary');
+  const { setLink } = await import('../lib/device/link');
+  const local = createLocalSummaryHandler();
+  const ask = (host: string, bearer?: string) => local(new Request(`http://${host}/api/local/summary`, { headers: { host, ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) } }));
+  assert((await ask('localhost:3000', 'x')).status === 503, 'without a local token set it is off');
+  process.env.MOSAICO_LOCAL_TOKEN = 'local-token';
+  assert((await ask('example.trycloudflare.com', 'local-token')).status === 403, 'not reachable through the tunnel');
+  assert((await ask('localhost:3000')).status === 401 && (await ask('localhost:3000', 'wrong-token')).status === 401, 'the token is needed');
+  const unlinked = (await (await ask('localhost:3000', 'local-token')).json()) as { diet: unknown; device: { linkedTo: unknown } };
+  assert(unlinked.diet === null && unlinked.device.linkedTo === null, 'no member data while the device is unlinked');
+  setLink('Aina Test');
+  const mine = (await (await ask('127.0.0.1:3000', 'local-token')).json()) as { diet: { budget: number; items: { name: string }[] } };
+  assert(mine.diet.budget === 1800 && !JSON.stringify(mine).includes('Secret cake'), "the linked member's day, and nobody else's");
+  setLink(null);
+
   console.log('Agent checks passed');
   process.exit(0);
 }

@@ -1,0 +1,14 @@
+# mosaico panel colouring. Format: name<TAB>role<TAB>vim-regex
+# name is yours; role must be one `panvim theme` lists, optionally
+# with ,bold. The third field is a VIM regex, not a lua pattern --
+# the --row flag takes the lua one, these do not.
+# No / in the regex: the engine uses it as the :syntax delimiter.
+# Example, left commented so a new panel audits clean -- an unresolved
+# role is a finding, and a scaffold that ships one teaches the wrong
+# lesson on the first run:
+#   header	title	^[A-Z][a-z]*
+head	section,bold	^[A-Z][A-Z0-9 ]\+\( (.*)\)\?$
+title	section,bold	^MOSAICO .*$
+kcal	value	[0-9][0-9,]* kcal
+offline	bad,bold	OFFLINE\|not linked\|no reading
+online	ok,bold	\<online\>

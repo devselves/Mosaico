@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""The Mosaico twin as text, for a panvim panel (prints one screen and exits; panvim reruns it on a timer).
+
+It reads the web app on this Mac (GET /api/local/summary: loopback only, MOSAICO_LOCAL_TOKEN), never the
+device itself, so an open panel adds no load to the board. Nothing is printed that is secret: no token,
+no address. Set MOSAICO_WEB (default http://127.0.0.1:3000); the token comes from MOSAICO_LOCAL_TOKEN or
+web/.env.local next to this repository.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+WEB = os.environ.get("MOSAICO_WEB", "http://127.0.0.1:3000").rstrip("/")
+FACES = {            # the five PandAI moods (docs/contracts.md, section 2), as text
+    "calm":  ["  .-~~~-.  ", " (  o o  ) ", "  `-...-'  "],
+    "busy":  ["  .-^v^-.  ", " (  O O  ) ", "  `-vvv-'  "],
+    "think": ["  .-~~~-.  ", " (  o -  ) ", "  `-...-' ?"],
+    "alert": ["  .-!!!-.  ", " (  O O  ) ", "  `-^^^-' !"],
+    "focus": ["  .-===-.  ", " (  - -  ) ", "  `-...-'  "],
+}
+
+
+def token() -> str:
+    value = os.environ.get("MOSAICO_LOCAL_TOKEN", "").strip()
+    if value:
+        return value
+    env = Path(__file__).resolve().parents[2] / "web" / ".env.local"
+    if env.is_file():
+        for line in env.read_text().splitlines():
+            if line.startswith("MOSAICO_LOCAL_TOKEN="):
+                return line.split("=", 1)[1].strip()
+    return ""
+
+
+def bar(value: float, top: float, width: int = 24) -> str:
+    filled = 0 if top <= 0 else max(0, min(width, round(width * value / top)))
+    return "#" * filled + "." * (width - filled)
+
+
+def render(d: dict) -> list[str]:
+    out: list[str] = []
+    dev, env, act, diet = d.get("device") or {}, d.get("environment") or {}, d.get("activity"), d.get("diet")
+    mood = (d.get("face") or {}).get("mood", "calm")
+    who = dev.get("linkedTo")
+    out.append(f"MOSAICO   {'online' if dev.get('online') else 'OFFLINE'}   {'linked to ' + who if who else 'not linked'}")
+    out.append("")
+    face = FACES.get(mood, FACES["calm"]) if dev.get("online") else ["           ", "  ( x x )  ", "           "]
+    side = [f"mood   {mood}", f"pose   {env.get('pose', '-')}",
+            f"light  {round(env['light']['percent'])}%" if isinstance(env.get("light"), dict) else "light  -"]
+    out += [f"{f}    {s}" for f, s in zip(face, side)]
+    if isinstance(env.get("heading"), (int, float)):
+        out.append(f"{'':15}heading {round(env['heading'])} deg")
+    out.append("")
+
+    out.append("ACTIVITY (counted by the device, an estimate)")
+    if act:
+        out.append(f"  {act.get('steps', 0)} steps   about {round(act.get('kcal', 0))} kcal   {act.get('distanceM', 0) / 1000:.2f} km"
+                   + ("   walking" if act.get("walking") else ""))
+    else:
+        out.append("  no reading")
+    out.append("")
+
+    out.append("TODAY")
+    if not diet:
+        out.append("  Link the device to an account in the web app's Twin panel to see a day here.")
+    else:
+        budget = diet.get("budget")
+        if budget:
+            out.append(f"  eaten   {diet['eaten']:>5} kcal  [{bar(diet['eaten'], budget)}]  of {budget}")
+            out.append(f"  burned  {diet['burned']:>5} kcal")
+            out.append(f"  left    {diet['remaining']:>5} kcal")
+        else:
+            out.append(f"  eaten   {diet['eaten']:>5} kcal   burned {diet['burned']} kcal   (no daily budget set)")
+        out.append("")
+        out.append("  FOOD LOG")
+        items = diet.get("items") or []
+        for item in items[:10]:
+            out.append(f"    {item['kcal']:>5} kcal  {'~' if item.get('estimate') else ' '} {item['name'][:60]}")
+        if not items:
+            out.append("    nothing logged today")
+        days = diet.get("days") or []
+        if days:
+            top = max([d2["eaten"] for d2 in days] + [budget or 0, 1])
+            out.append("")
+            out.append("  LAST 7 DAYS (eaten)")
+            for d2 in days:
+                out.append(f"    {d2['date'][5:]}  [{bar(d2['eaten'], top)}]  {d2['eaten']:>5}   burned {d2['burned']}")
+    scan = d.get("lastScan")
+    if scan:
+        out += ["", "LAST SCAN", f"  {scan.get('summary', '')}   (impact: {scan.get('level', 'unknown')})"]
+    return out
+
+
+def main() -> int:
+    key = token()
+    if not key:
+        print("Mosaico: MOSAICO_LOCAL_TOKEN is not set (web/.env.local).")
+        return 0
+    try:
+        req = urllib.request.Request(f"{WEB}/api/local/summary", headers={"Authorization": f"Bearer {key}"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read())
+    except urllib.error.HTTPError as err:
+        print(f"Mosaico: the web app answered {err.code}.")
+        return 0
+    except (urllib.error.URLError, OSError, ValueError):
+        print(f"Mosaico: the web app is not running on this Mac ({WEB}).")
+        return 0
+    print("\n".join(render(data)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

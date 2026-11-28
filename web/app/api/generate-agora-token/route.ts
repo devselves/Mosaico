@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { RtcTokenBuilder, RtcRole } from 'agora-token';
+import { requireSession } from '@/lib/auth/session';
 
 const EXPIRATION_TIME_IN_SECONDS = 3600;
 
@@ -10,6 +11,9 @@ function generateChannelName(): string {
 }
 
 export async function GET(request: NextRequest) {
+  const session = requireSession(request);
+  if (session instanceof NextResponse) return session;
+
   // console.log('Generating Agora token...');
   const APP_ID = process.env.NEXT_PUBLIC_AGORA_APP_ID;
   const APP_CERTIFICATE = process.env.NEXT_AGORA_APP_CERTIFICATE;

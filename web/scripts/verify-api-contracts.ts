@@ -1,6 +1,7 @@
 import { AgoraClient, Agent } from 'agora-agents';
 import { RtcTokenBuilder } from 'agora-token';
 import { NextRequest } from 'next/server';
+import { SESSION_COOKIE, createSession } from '../lib/auth/session';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
@@ -15,6 +16,12 @@ function getJson(response: Response) {
 process.env.NEXT_PUBLIC_AGORA_APP_ID = '0123456789abcdef0123456789abcdef';
 process.env.NEXT_AGORA_APP_CERTIFICATE = 'fedcba9876543210fedcba9876543210';
 
+// The twin and voice-agent routes need a signed-in member (lib/auth/session.ts).
+const SESSION = `${SESSION_COOKIE}=${createSession('Test member', 'test-code')}`;
+function withSession(init: ConstructorParameters<typeof NextRequest>[1] = {}) {
+  return { ...init, headers: { ...((init.headers as Record<string, string>) ?? {}), cookie: SESSION } };
+}
+
 async function verifyGenerateAgoraTokenRoute() {
   const { GET: generateAgoraToken } =
     await import('../app/api/generate-agora-token/route');
@@ -27,9 +34,7 @@ async function verifyGenerateAgoraTokenRoute() {
   }) as typeof RtcTokenBuilder.buildTokenWithRtm;
 
   try {
-    const request = new NextRequest(
-      'http://localhost:3000/api/generate-agora-token?uid=4321&channel=test-channel',
-    );
+    const request = new NextRequest('http://localhost:3000/api/generate-agora-token?uid=4321&channel=test-channel', withSession());
     const response = await generateAgoraToken(request);
     const body = await getJson(response);
 
@@ -79,9 +84,7 @@ async function verifyGenerateAgoraTokenReplacesZeroUid() {
   }) as typeof RtcTokenBuilder.buildTokenWithRtm;
 
   try {
-    const request = new NextRequest(
-      'http://localhost:3000/api/generate-agora-token?uid=0&channel=test-channel',
-    );
+    const request = new NextRequest('http://localhost:3000/api/generate-agora-token?uid=0&channel=test-channel', withSession());
     const response = await generateAgoraToken(request);
     const body = await getJson(response);
 
@@ -293,10 +296,10 @@ async function verifyChatCompletionsSseDone() {
 
 async function verifyInviteAgentValidation() {
   const { POST: inviteAgent } = await import('../app/api/invite-agent/route');
-  const request = new NextRequest('http://localhost:3000/api/invite-agent', {
+  const request = new NextRequest('http://localhost:3000/api/invite-agent', withSession({
     body: JSON.stringify({ channel_name: 'missing-requester' }),
     method: 'POST',
-  });
+  }));
   const response = await inviteAgent(request);
   const body = await getJson(response);
 
@@ -333,13 +336,13 @@ async function verifyInviteAgentSuccess() {
   }) as unknown as typeof Agent.prototype.createSession;
 
   try {
-    const request = new NextRequest('http://localhost:3000/api/invite-agent', {
+    const request = new NextRequest('http://localhost:3000/api/invite-agent', withSession({
       body: JSON.stringify({
         requester_id: 'user-4321',
         channel_name: 'test-channel',
       }),
       method: 'POST',
-    });
+    }));
     const response = await inviteAgent(request);
     const body = await getJson(response);
 
@@ -395,12 +398,10 @@ async function verifyInviteAgentSuccess() {
 async function verifyStopConversationValidation() {
   const { POST: stopConversation } =
     await import('../app/api/stop-conversation/route');
-  const request = new NextRequest(
-    'http://localhost:3000/api/stop-conversation',
-    {
+  const request = new NextRequest('http://localhost:3000/api/stop-conversation', withSession({
       body: JSON.stringify({}),
       method: 'POST',
-    },
+    }),
   );
   const response = await stopConversation(request);
   const body = await getJson(response);
@@ -429,12 +430,10 @@ async function verifyStopConversationSuccess() {
   } as typeof AgoraClient.prototype.stopAgent;
 
   try {
-    const request = new NextRequest(
-      'http://localhost:3000/api/stop-conversation',
-      {
+    const request = new NextRequest('http://localhost:3000/api/stop-conversation', withSession({
         body: JSON.stringify({ agent_id: 'mock-agent-id' }),
         method: 'POST',
-      },
+      }),
     );
     const response = await stopConversation(request);
     const body = await getJson(response);
@@ -488,7 +487,7 @@ async function verifyTwinRouteAndEnvironmentRows() {
   const { mockTwinState } = await import('../lib/twin/mock');
   const { environmentRows, foodRows } = await import('../lib/twin/format');
 
-  const response = await twin();
+  const response = await twin(new NextRequest('http://localhost:3000/api/twin', withSession()));
   const body = await getJson(response);
   assert(response.status === 200, 'GET /api/twin should return 200');
   assert(
@@ -608,7 +607,298 @@ async function verifyFaceMoods() {
   );
 }
 
+async function verifySignIn() {
+  const { createSignInHandler, newLimiterState, MOCK_MEMBER_CODE } = await import('../lib/auth/signin');
+  const { GET: session } = await import('../app/api/auth/session/route');
+  const { POST: signOut } = await import('../app/api/auth/signout/route');
+  const { GET: twin } = await import('../app/api/twin/route');
+
+  const CODES = ['good-code-123', 'admin-token-123', 'locked-code-123', 'down-code-123'];
+  let called = 0;
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    called++;
+    assert(url === 'https://devself.test/whoami', 'sign-in should ask devself /whoami');
+    const token = new Headers(init?.headers).get('authorization');
+    if (token === 'Bearer good-code-123') return Response.json({ ok: true, role: 'member', name: 'Alice', team: true });
+    if (token === 'Bearer admin-token-123') return Response.json({ ok: true, role: 'admin' });
+    if (token === 'Bearer locked-code-123') {
+      return Response.json({ error: 'locked' }, { status: 429, headers: { 'retry-after': '120' } });
+    }
+    if (token === 'Bearer down-code-123') throw new Error('network down');
+    return Response.json({ error: 'unauthorized' }, { status: 401 });
+  }) as typeof fetch;
+
+  // Capture every log line, to prove no code is ever written to one.
+  const logged: string[] = [];
+  const original = { info: console.info, warn: console.warn, error: console.error, log: console.log };
+  for (const level of ['info', 'warn', 'error', 'log'] as const) {
+    console[level] = (...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    };
+  }
+  const env = { url: process.env.DEVSELF_URL, mock: process.env.MOSAICO_MOCK };
+  process.env.DEVSELF_URL = 'https://devself.test/';
+  delete process.env.MOSAICO_MOCK;
+
+  let t = 1_000_000;
+  const cookieOf = (res: Response, name: string) =>
+    res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`)) ?? '';
+  const handler = (state = newLimiterState()) => createSignInHandler({ fetchImpl, now: () => t, state });
+  type Opts = { cookie?: string; raw?: boolean; headers?: Record<string, string>; host?: string };
+  const signInWith = (POST: ReturnType<typeof handler>) => (code: string, opts: Opts = {}) =>
+    POST(
+      new NextRequest(`http://${opts.host ?? 'localhost:3000'}/api/auth/signin`, {
+        method: 'POST',
+        body: opts.raw ? code : JSON.stringify({ code }),
+        headers: {
+          'content-type': 'application/json',
+          ...(opts.cookie ? { cookie: opts.cookie } : {}),
+          ...(opts.headers ?? {}),
+        },
+      }),
+    );
+
+  try {
+    const state = newLimiterState();
+    const signIn = signInWith(handler(state));
+
+    const ok = await signIn('good-code-123');
+    const okText = await ok.clone().text();
+    const sessionCookie = cookieOf(ok, 'mosaico_session');
+    assert(ok.status === 200 && (await ok.json()).name === 'Alice', 'a member code should sign in as that member');
+    assert(
+      /HttpOnly/i.test(sessionCookie) && /SameSite=strict/i.test(sessionCookie),
+      'the session cookie should be httpOnly and SameSite=Strict',
+    );
+    assert(!/;\s*Secure/i.test(sessionCookie), 'Secure should follow NODE_ENV (not production here), not the request');
+    assert(
+      !sessionCookie.includes('good-code') && !okText.includes('good-code'),
+      'the code should not be in the cookie or the body',
+    );
+    const sessionPair = sessionCookie.split(';')[0];
+    const me = await session(
+      new NextRequest('http://localhost:3000/api/auth/session', { headers: { cookie: sessionPair } }),
+    );
+    assert(me.status === 200 && (await me.json()).name === 'Alice', 'the session should survive a reload');
+
+    // Requests that never reach devself.
+    const before = called;
+    assert((await signIn('{bad', { raw: true })).status === 400, 'a malformed body should be 400');
+    assert((await signIn('   ')).status === 400, 'a blank code should be 400');
+    assert(
+      (await signIn('x', { headers: { 'content-type': 'text/plain' } })).status === 415,
+      'a non-JSON content type should be 415 (a cross-site form can only send text/plain)',
+    );
+    assert(
+      (await signIn('x', { headers: { origin: 'https://evil.example' } })).status === 403,
+      'a request from another origin should be refused',
+    );
+    assert(
+      (await signIn('x', { headers: { 'sec-fetch-site': 'cross-site' } })).status === 403,
+      'a cross-site fetch should be refused',
+    );
+    assert(
+      (await signIn('x', { headers: { origin: 'http://localhost:3000', 'sec-fetch-site': 'same-origin' } })).status === 401,
+      'a same-origin request should go through (this one is a wrong code)',
+    );
+    assert(called === before + 1, 'refused requests should never reach devself');
+    state.wrong = 0; // forget that one wrong code for the counts below
+
+    const admin = await signIn('admin-token-123');
+    assert(admin.status === 403 && !cookieOf(admin, 'mosaico_session'), 'the admin token should not get a session');
+    assert((await signIn('down-code-123')).status === 502, 'devself being down should be a 502');
+
+    // One browser: five wrong codes reach devself, the sixth does not.
+    const first = await signIn('wrong-1');
+    assert(first.status === 401, 'a wrong code should be refused');
+    const browserA = cookieOf(first, 'mosaico_client').split(';')[0];
+    assert(browserA, 'the first attempt should mark the browser');
+    for (let i = 2; i <= 5; i++) {
+      assert((await signIn(`wrong-${i}`, { cookie: browserA })).status === 401, `wrong code ${i} should be refused`);
+    }
+    const callsAfterFive = called;
+    const sixth = await signIn('wrong-6', { cookie: browserA });
+    assert(sixth.status === 429 && called === callsAfterFive, 'the 6th rapid wrong code should be refused without calling devself');
+    assert(Number(sixth.headers.get('retry-after')) > 0, 'the refusal should say when to retry');
+
+    // In total: 7 wrong codes since the last success, then nobody reaches devself.
+    const b1 = await signIn('wrong-b1');
+    const browserB = cookieOf(b1, 'mosaico_client').split(';')[0];
+    assert((await signIn('wrong-b2', { cookie: browserB })).status === 401, 'the 7th wrong code in total still reaches devself');
+    const callsAtSeven = called;
+    assert((await signIn('good-code-123', { cookie: browserB })).status === 429 && called === callsAtSeven, 'past 7 wrong codes nobody should reach devself');
+
+    // devself's count never decays, so neither does this one.
+    t += 16 * 60 * 1000;
+    assert(
+      (await signIn('good-code-123', { cookie: browserA })).status === 429 && called === callsAtSeven,
+      'waiting 15 minutes should not reset the shared count (devself does not decay it)',
+    );
+
+    // A successful sign-in resets the count, as devself does.
+    // Read through a function, so TypeScript doesn't narrow the count after each assert.
+    const wrongIn = (st: { wrong: number }) => st.wrong;
+    const resetState = newLimiterState();
+    const signIn2 = signInWith(handler(resetState));
+    for (let i = 0; i < 4; i++) await signIn2(`wrong-r${i}`);
+    assert(wrongIn(resetState) === 4, 'wrong codes should be counted');
+    assert((await signIn2('good-code-123')).status === 200 && wrongIn(resetState) === 0, 'a successful sign-in should reset the count');
+
+    // An observed devself lock: refuse without calling until it ends, then the count resets.
+    const lockState = newLimiterState();
+    lockState.wrong = 6;
+    const signIn3 = signInWith(handler(lockState));
+    const locked = await signIn3('locked-code-123');
+    assert(locked.status === 429 && locked.headers.get('retry-after') === '120', 'the devself lockout should pass through');
+    const callsAtLock = called;
+    assert((await signIn3('good-code-123')).status === 429 && called === callsAtLock, 'during the lock devself should not be asked');
+    t += 121 * 1000;
+    assert((await signIn3('good-code-123')).status === 200 && wrongIn(lockState) === 0, 'after the lock ends the count should reset');
+
+    // Sign out: refused cross-site; otherwise ends the session.
+    const crossOut = await signOut(
+      new NextRequest('http://localhost:3000/api/auth/signout', {
+        method: 'POST',
+        headers: { cookie: sessionPair, origin: 'https://evil.example' },
+      }),
+    );
+    assert(crossOut.status === 403, 'a cross-site sign-out should be refused');
+    const out = await signOut(
+      new NextRequest('http://localhost:3000/api/auth/signout', { method: 'POST', headers: { cookie: sessionPair } }),
+    );
+    assert(out.status === 200 && /Max-Age=0/i.test(cookieOf(out, 'mosaico_session')), 'sign out should clear the cookie');
+    const after = await session(
+      new NextRequest('http://localhost:3000/api/auth/session', { headers: { cookie: sessionPair } }),
+    );
+    assert(after.status === 401, 'after sign out the session should be gone');
+
+    const gated = await twin(new NextRequest('http://localhost:3000/api/twin'));
+    assert(gated.status === 401, 'gated routes should answer 401 without a session');
+
+    // Mock mode: only with no DEVSELF_URL, and only on this machine's loopback address.
+    delete process.env.DEVSELF_URL;
+    const mockSignIn = signInWith(handler());
+    assert((await mockSignIn(MOCK_MEMBER_CODE)).status === 503, 'without DEVSELF_URL or mock mode sign-in should be unavailable');
+    process.env.MOSAICO_MOCK = '1';
+    const mocked = await mockSignIn(MOCK_MEMBER_CODE);
+    assert(mocked.status === 200 && (await mocked.json()).name === 'Mock member', 'mock mode should accept the mock code on localhost');
+    assert(
+      (await mockSignIn(MOCK_MEMBER_CODE, { host: '192.168.1.5:3000' })).status === 503,
+      'the mock code should not work from the shared network',
+    );
+
+    const all = logged.join('\n');
+    assert(!CODES.some((c) => all.includes(c)) && !/wrong-(\d|b\d|r\d)/.test(all), 'no code should appear in a log line');
+  } finally {
+    Object.assign(console, original);
+    if (env.url === undefined) delete process.env.DEVSELF_URL;
+    else process.env.DEVSELF_URL = env.url;
+    if (env.mock === undefined) delete process.env.MOSAICO_MOCK;
+    else process.env.MOSAICO_MOCK = env.mock;
+  }
+}
+
+async function verifySignInRaceAndGates() {
+  const { createSignInHandler, newLimiterState } = await import('../lib/auth/signin');
+
+  // Wrong codes sent at the same moment must not get past the limits together.
+  let called = 0;
+  const slowWrong = (async () => {
+    called++;
+    await new Promise((r) => setTimeout(r, 20));
+    return Response.json({ error: 'unauthorized' }, { status: 401 });
+  }) as typeof fetch;
+  const quiet = { warn: console.warn, info: console.info, error: console.error };
+  console.warn = console.info = console.error = () => {};
+  const env = process.env.DEVSELF_URL;
+  process.env.DEVSELF_URL = 'https://devself.test';
+  try {
+    const POST = createSignInHandler({ fetchImpl: slowWrong, now: () => 5_000_000, state: newLimiterState() });
+    const attempt = (i: number, cookie?: string) =>
+      POST(
+        new NextRequest('http://localhost:3000/api/auth/signin', {
+          method: 'POST',
+          body: JSON.stringify({ code: `race-${i}` }),
+          headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+        }),
+      );
+    const browser = 'mosaico_client=race-browser-0000000001';
+    const oneBrowser = await Promise.all(Array.from({ length: 8 }, (_, i) => attempt(i, browser)));
+    assert(called === 5, `8 simultaneous wrong codes from one browser should reach devself 5 times, not ${called}`);
+    assert(oneBrowser.filter((r) => r.status === 429).length === 3, 'the other 3 should be refused');
+
+    called = 0;
+    const POST2 = createSignInHandler({ fetchImpl: slowWrong, now: () => 5_000_000, state: newLimiterState() });
+    const many = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        POST2(
+          new NextRequest('http://localhost:3000/api/auth/signin', {
+            method: 'POST',
+            body: JSON.stringify({ code: `race-b${i}` }),
+            headers: { 'content-type': 'application/json', cookie: `mosaico_client=race-browser-${String(i).padStart(10, '0')}` },
+          }),
+        ),
+      ),
+    );
+    assert(called === 7, `10 simultaneous wrong codes from 10 browsers should reach devself 7 times, not ${called}`);
+    assert(many.filter((r) => r.status === 429).length === 3, 'the rest should be refused');
+  } finally {
+    Object.assign(console, quiet);
+    if (env === undefined) delete process.env.DEVSELF_URL;
+    else process.env.DEVSELF_URL = env;
+  }
+
+  // The voice-agent routes refuse without a session, before touching Agora.
+  const { GET: token } = await import('../app/api/generate-agora-token/route');
+  const { POST: invite } = await import('../app/api/invite-agent/route');
+  const { POST: stop } = await import('../app/api/stop-conversation/route');
+  let agora = 0;
+  const saved = {
+    build: RtcTokenBuilder.buildTokenWithRtm,
+    session: Agent.prototype.createSession,
+    stop: AgoraClient.prototype.stopAgent,
+  };
+  RtcTokenBuilder.buildTokenWithRtm = (() => {
+    agora++;
+    return 'x';
+  }) as typeof RtcTokenBuilder.buildTokenWithRtm;
+  Agent.prototype.createSession = (() => {
+    agora++;
+    return { start: async () => 'x' };
+  }) as unknown as typeof Agent.prototype.createSession;
+  AgoraClient.prototype.stopAgent = (async () => {
+    agora++;
+  }) as typeof AgoraClient.prototype.stopAgent;
+  try {
+    const anon = [
+      await token(new NextRequest('http://localhost:3000/api/generate-agora-token?uid=1&channel=c')),
+      await invite(
+        new NextRequest('http://localhost:3000/api/invite-agent', {
+          method: 'POST',
+          body: JSON.stringify({ requester_id: '1', channel_name: 'c' }),
+        }),
+      ),
+      await stop(
+        new NextRequest('http://localhost:3000/api/stop-conversation', {
+          method: 'POST',
+          body: JSON.stringify({ agent_id: 'a' }),
+        }),
+      ),
+    ];
+    for (const res of anon) {
+      assert(res.status === 401 && (await getJson(res)).error === 'Sign in first.', 'a voice-agent route should answer 401 without a session');
+    }
+    assert(agora === 0, 'no Agora call should happen without a session');
+  } finally {
+    RtcTokenBuilder.buildTokenWithRtm = saved.build;
+    Agent.prototype.createSession = saved.session;
+    AgoraClient.prototype.stopAgent = saved.stop;
+  }
+}
+
 async function main() {
+  await verifySignInRaceAndGates();
+  await verifySignIn();
   await verifyFaceMoods();
   await verifyRadarPlacement();
   await verifyHealthRoute();

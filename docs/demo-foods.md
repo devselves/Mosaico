@@ -2,6 +2,21 @@
 
 Real items photographed on 2026-11-28 for the diet demo and for testing the scan path end to end. Images are resized and stripped of metadata. Values below are transcribed by eye from the photos unless a row says it was read by the tools.
 
+## Demo item: 100PLUS Original, can, 325 ml
+
+![100PLUS barcode side](images/food/food-06-100plus-can-barcode.jpg)
+
+This is the item to hold up in the demo. Barcode `9556570105139`; the QR code below it links to `100plus.com.my`.
+
+| Step | Result (2026-11-28) |
+|---|---|
+| Processor, barcode | `9556570105139` (EAN-13) and the QR link, in 0.9 s |
+| Open Food Facts, barcode only | "Original Carbonated Isotonic Electrolyte Drink", 100 PLUS, 325 ml, 20 kcal per 100 ml (so about 65 kcal a can, by arithmetic; no per-serving figure is listed), sugars 4.9 g per 100 ml |
+| Nutrition table | not on this side of the can; turn it for the label |
+| Device camera | not tried yet |
+
+The can says "Rehydrates, Re-energises and Refreshes" and that 5 servings give at least 300 kcal a day: marketing claims the app repeats only as what the can says.
+
 ## 1. Nescafé Original, can, 240 ml (packaged: barcode and label)
 
 | Front | Back |
@@ -51,4 +66,4 @@ Two pieces of a green layered kuih (it looks like kuih seri muka: pandan custard
 
 ## What unpackaged food needs
 
-The scan path built so far (barcode, label, Open Food Facts) cannot handle items 2 and 3: they have no barcode and no label. Tried on this Mac on 2026-11-28, Apple Vision's on-device image classifier is too coarse for Malaysian food: the chicken rice came back as "food, lettuce" with "fried_chicken" at 0.10, and the kuih and curry puffs only as "tableware". Recognising these dishes needs a vision model such as Claude, which means sending the photo off the Mac, so it should be the owner's choice. The kcal then come from a reference table of Malaysian dishes with its source shown, and a portion the person confirms, and the result is an estimate with a range, not a measurement. Tracked as its own issue.
+The scan path built so far (barcode, label, Open Food Facts) cannot handle items 2 and 3: they have no barcode and no label. Tried on this Mac on 2026-11-28, Apple Vision's on-device image classifier is too coarse for Malaysian food: the chicken rice came back as "food, lettuce" with "fried_chicken" at 0.10, and the kuih and curry puffs only as "tableware". Recognising these dishes needs a vision model such as Claude, which means sending the photo off the Mac, so it should be the owner's choice. This now exists: the processor's `POST /v1/food-photo` asks Claude through Claude Code on this Mac (no API key). On the chicken rice photo it answered "Nasi ayam goreng (fried chicken with white rice)", 550 to 850 kcal, medium confidence, in about 10 s. The kcal then come from a reference table of Malaysian dishes with its source shown, and a portion the person confirms, and the result is an estimate with a range, not a measurement. Tracked as its own issue.

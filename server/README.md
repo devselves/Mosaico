@@ -10,6 +10,8 @@ The local media processor: reads images and audio on this Mac with SekerinShotto
 | `tests/test_processor.py` | end to end: starts the service, sends a rendered label and a rendered EAN-13 barcode, checks auth and clean-up |
 | `claimcheck.py` | rates health claims in the owner's notes or in suggestions against Europe PMC reviews (contracts section 10); runs Claude through Claude Code, no API key |
 | `tests/test_claimcheck.py`, `tests/claims_samples.json` | the checker with a fake model and a fake search; 5 sample texts for a live run |
+| `brain.py` | Claude through Claude Code on this Mac, no API key: `POST /v1/ask` (text) and `POST /v1/food-photo` (dish and kcal range from a photo) |
+| `talk.py` | talk to the Mosaico directly: tap, speak, it answers from its speaker (and looks through its camera when asked) |
 | `obsidian_notes.py` | writes the owner's food log as linked place and food notes into an Obsidian vault (`Mosaico/`), dry run unless `--commit` |
 | `tests/test_obsidian_notes.py` | dry run, write, idempotence, the person's own text kept, nothing outside `Mosaico/` touched |
 

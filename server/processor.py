@@ -26,12 +26,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import brain  # noqa: E402
 import nutrition  # noqa: E402
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("PROCESSOR_PORT", "8787"))
 TOKEN = os.environ.get("PROCESSOR_TOKEN", "")
-MAX_BYTES = {"image": 20 * 1024 * 1024, "audio": 25 * 1024 * 1024}
+MAX_BYTES = {"image": 20 * 1024 * 1024, "audio": 25 * 1024 * 1024, "food": 8 * 1024 * 1024, "ask": 64 * 1024}
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png", "image/heic": ".heic"}
 AUDIO_TYPES = {"audio/wav": ".wav", "audio/x-wav": ".wav", "audio/mpeg": ".mp3", "audio/mp4": ".m4a",
                "audio/x-m4a": ".m4a", "audio/aac": ".aac", "audio/ogg": ".ogg", "audio/webm": ".webm"}
@@ -130,9 +131,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._allowed():
             return
-        kind = {"/v1/image": "image", "/v1/audio": "audio"}.get(self.path)
+        kind = {"/v1/image": "image", "/v1/audio": "audio", "/v1/food-photo": "food", "/v1/ask": "ask"}.get(self.path)
         if not kind:
             self._send(404, {"error": "not found"})
+            return
+        if kind in ("food", "ask"):
+            self._brain(kind)
             return
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         suffix = (IMAGE_TYPES if kind == "image" else AUDIO_TYPES).get(ctype)
@@ -158,6 +162,44 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as err:  # report, never crash the server
                 self._send(422, {"error": f"could not read the {kind}: {type(err).__name__}"})
                 return
+        result["elapsedMs"] = round((time.monotonic() - started) * 1000)
+        self._send(200, result)
+
+    def _brain(self, kind: str) -> None:
+        """Claude through Claude Code on this Mac. These two routes send the photo or the prompt to Anthropic."""
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > MAX_BYTES[kind]:
+            self._send(413 if length > 0 else 400, {"error": f"body must be 1 byte to {MAX_BYTES[kind]} bytes"})
+            return
+        body = self.rfile.read(length)
+        started = time.monotonic()
+        try:
+            if kind == "food":
+                suffix = {"image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png"}.get(ctype)
+                if not suffix:
+                    self._send(415, {"error": "send image/jpeg or image/png"})
+                    return
+                with HEAVY:
+                    result = brain.food_photo(body, suffix)
+            else:
+                if ctype != "application/json":
+                    self._send(415, {"error": "send application/json"})
+                    return
+                data = json.loads(body)
+                if not isinstance(data, dict) or not isinstance(data.get("prompt"), str):
+                    self._send(400, {"error": 'expected {"prompt": string, "system"?: string}'})
+                    return
+                system = data.get("system") if isinstance(data.get("system"), str) else None
+                with HEAVY:
+                    result = {"text": brain.ask(data["prompt"], system)}
+        except json.JSONDecodeError:
+            self._send(400, {"error": "bad JSON"})
+            return
+        except brain.BrainError as err:
+            self._send(502, {"error": str(err)})
+            return
+        result["leftThisMac"] = True
         result["elapsedMs"] = round((time.monotonic() - started) * 1000)
         self._send(200, result)
 

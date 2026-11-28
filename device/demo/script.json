@@ -1,0 +1,17 @@
+{
+  "note": "The simulated demo: each tap on the device plays the next step. Values match docs/demo-foods.md (100PLUS Original 325 ml, 20 kcal per 100 ml on Open Food Facts). The diet numbers are made up for the demo.",
+  "steps": [
+    { "audio": "step-1.mp3", "mood": "focus",
+      "say": "Hi, I'm Mosaico, your diet companion. Pick something up and show it to me." },
+    { "audio": "step-2.mp3", "wait": "Looking", "wait_ms": 700,
+      "say": "That's 100 Plus Original, 325 millilitres. About 65 kilocalories a can, with 16 grams of sugar.",
+      "verdict": { "kind": "food", "level": "low", "summary": "100PLUS Original 325 ml",
+                   "food": { "name": "100PLUS Original 325 ml", "kcalPerServing": 65, "source": "openfoodfacts" } } },
+    { "audio": "step-3.mp3", "mood": "calm",
+      "say": "With this, you've had 869 of your 2000 kilocalories today. You burned 420 on this morning's run, so you have room for dinner." },
+    { "audio": "step-4.mp3", "mood": "think",
+      "say": "You usually buy a sweet drink at this shop after a run. This one is the lighter choice; your usual milk coffee is 89." },
+    { "audio": "step-5.mp3", "mood": "calm",
+      "say": "I've added it to your food log. Tap me again any time." }
+  ]
+}

@@ -50,8 +50,9 @@ SYSTEM = (
     "A kcal figure from a photo is an estimate: say 'about' and give the range. Give wellness guidance only, "
     "never a diagnosis."
 )
-LOOK = re.compile(r"\b(scan|what(?:'s| is) this|this (?:one|drink|food|can|bottle)|calorie|kcal|kalori|ini apa|apa ini|"
-                  r"berapa kalori|look at|see this|tengok)\b", re.I)
+LOOK = re.compile(r"\b(scan\w*|what(?:'s| is) (?:this|that|it)|(?:this|that) (?:one|drink|food|can|bottle|thing)|"
+                  r"calories?|kcal|kalori|is (?:this|that|it)\b|in (?:this|that|it)\b|ini apa|apa ini|"
+                  r"berapa kalori|look at|see (?:this|that)|tengok|can you see)\b", re.I)
 
 
 def call(method: str, url: str, body: bytes | None = None, headers: dict | None = None, timeout: float = 30):
@@ -151,9 +152,10 @@ def device_say(url: str) -> None:
          {"Content-Type": "application/json"}, timeout=10)
 
 
-def set_face(mood: str) -> None:
+def loader(label: str | None) -> None:
+    """Show (or clear, with None) the loader on the device, so a slow answer does not look like a hang."""
     try:
-        call("POST", DEVICE + "/api/lua/twin/face", json.dumps({"mood": mood}).encode(),
+        call("POST", DEVICE + "/api/lua/twin/wait", json.dumps({"on": label is not None, "label": label}).encode(),
              {"Content-Type": "application/json"}, timeout=5)
     except (urllib.error.URLError, OSError):
         pass
@@ -161,7 +163,7 @@ def set_face(mood: str) -> None:
 
 def handle_clip(path: str, folder: Path) -> None:
     started = time.monotonic()
-    set_face("think")
+    loader("Hearing you")
     try:
         wav = fetch_file(path)
         transcript = (processor("/v1/audio", wav, "audio/wav").get("transcript") or "").strip()
@@ -169,7 +171,11 @@ def handle_clip(path: str, folder: Path) -> None:
         if len(transcript) < 2:
             reply = "Sorry, I did not catch that. Please speak close to me."
         else:
-            view = describe_view() if wants_look(transcript) else None
+            view = None
+            if wants_look(transcript):
+                loader("Looking")
+                view = describe_view()
+            loader("Thinking")
             if view is not None:
                 print(f"saw: {json.dumps(view, ensure_ascii=False)[:200]}", flush=True)
             reply = processor("/v1/ask", json.dumps({"system": SYSTEM, "prompt": build_prompt(transcript, view)}).encode(),
@@ -178,8 +184,7 @@ def handle_clip(path: str, folder: Path) -> None:
         device_say(f"{LAN}/{speak_file(reply, folder)}")
     except Exception as err:  # keep listening whatever one turn does
         print(f"turn failed: {type(err).__name__}: {err}", flush=True)
-    finally:
-        set_face("calm")
+        loader(None)
 
 
 def main() -> None:

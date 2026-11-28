@@ -7,7 +7,8 @@ import talk  # noqa: E402
 
 
 def main() -> None:
-    for yes in ("what is this", "Scan this please", "how many calories is this drink", "ini apa", "berapa kalori"):
+    for yes in ("what is this", "Scan this please", "how many calories is this drink", "ini apa", "berapa kalori",
+                "How many calories is this?", "what's in this", "can you see this", "scanning now"):
         assert talk.wants_look(yes), yes
     for no in ("hello how are you", "what did I eat today", "good morning"):
         assert not talk.wants_look(no), no

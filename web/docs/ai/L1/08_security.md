@@ -28,6 +28,11 @@
 - `GET /api/device/audio/<id>.wav` is the one route a request without a session can read: the device fetches the agent's spoken reply from it and can't sign in. A 128-bit random id and a 5-minute expiry protect it. At most 20 replies are kept in memory, 3 MB each. Uploading (`POST /api/device/audio`) needs a session.
 - The device's own web UI has no login, so nothing sent to it carries a secret: only the reply's URL.
 
+## Strava Tokens
+
+- Access and refresh tokens are stored server-side (`strava_links` in `MOSAICO_DATA_DIR/mosaico.db`), keyed by member. No route returns them. The client secret is used only in server-to-Strava calls.
+- `GET /api/strava/callback` has no session check, because Strava's redirect doesn't carry the SameSite=Strict cookie. It accepts only a single-use, 10-minute `state` created by that member's `connect`.
+
 ## Secret Handling Rules
 
 - Keep `NEXT_AGORA_APP_CERTIFICATE` server-side only.

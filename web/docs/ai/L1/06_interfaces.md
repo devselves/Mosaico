@@ -93,6 +93,13 @@ Member only (`401` otherwise). The device captures, the processor reads it, the 
 - `502` when the capture, the photo or the processor fails.
 - In mock mode it uses the mock product, logs it, and makes no network calls.
 
+### Strava: `GET /api/strava/connect`, `GET /api/strava/callback`, `GET /api/strava/status`, `POST /api/strava/disconnect`
+
+- `connect` (member only): `307` to Strava's authorize page with a single-use `state` (10 minutes). `503` without `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET`. In mock mode it links a mock athlete and returns to `/?strava=connected`.
+- `callback` (no session; the `state` names the member): exchanges the code, stores the tokens, and answers a small page that returns to `/?strava=connected`, or to `denied`, `scope` (without `activity:read`), `expired` or `failed`.
+- `status` (member only): `{ "configured", "connected", "athleteId"?, "linkedAt"? }`. It never returns a token.
+- `disconnect` (member only; `403` cross-site): revokes access on Strava (best effort) and deletes the tokens.
+
 ### `GET /api/food/log`, `POST /api/food/log`
 
 The session member's food log (docs/contracts.md section 6). `401` without a session.

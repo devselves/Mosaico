@@ -17,6 +17,7 @@ import { QuickstartPreCallCard } from './QuickstartPreCallCard';
 import { CommandCentrePanel } from './CommandCentrePanel';
 import { TwinPanel } from './TwinPanel';
 import { TeamPanel } from './TeamPanel';
+import { ActivityPanel } from './ActivityPanel';
 
 // Dynamically import the ConversationComponent with ssr disabled
 const ConversationComponent = dynamic(() => import('./ConversationComponent'), {
@@ -305,10 +306,7 @@ export default function LandingPage({ memberName }: { memberName: string }) {
             title="Diet"
             note="Your kilocalories in against kilocalories burned will show here."
           />
-          <CommandCentrePanel
-            title="Activity"
-            note="Your Strava activity will show here."
-          />
+          <ActivityPanel />
           <CommandCentrePanel
             title="Orbit"
             note="The places you keep going to, and what you bought there, will show here."

@@ -60,6 +60,25 @@ def call(method: str, url: str, body: bytes | None = None, headers: dict | None 
         return resp.status, resp.read()
 
 
+def fetch_file(path: str, tries: int = 4) -> bytes:
+    """A file from the device. Its file server cuts downloads short now and then (and another client, such
+    as the web app's bridge, may be reading the same clip), so check the length and retry."""
+    last: Exception | None = None
+    for attempt in range(tries):
+        try:
+            req = urllib.request.Request(DEVICE + "/files" + urllib.parse.quote(path))
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                want = int(resp.headers.get("Content-Length") or 0)
+                data = resp.read()
+            if data and (not want or len(data) == want):
+                return data
+            last = OSError(f"short read: {len(data)} of {want} bytes")
+        except Exception as err:  # http.client.IncompleteRead, timeouts, resets
+            last = err
+        time.sleep(0.8 * (attempt + 1))
+    raise OSError(f"could not fetch {path}: {last}")
+
+
 def processor(path: str, body: bytes, ctype: str, timeout: float = 120) -> dict:
     _, data = call("POST", PROCESSOR + path, body, {"Authorization": f"Bearer {TOKEN}", "Content-Type": ctype}, timeout)
     return json.loads(data)
@@ -90,7 +109,7 @@ def off_lookup(barcode: str) -> dict | None:
 def describe_view() -> dict:
     """What the device camera sees: a product (barcode), a label, a dish, or nothing readable."""
     call("POST", DEVICE + "/api/lua/twin/capture", b"{}", {"Content-Type": "application/json"}, timeout=20)
-    _, jpeg = call("GET", DEVICE + "/files/captures/latest.jpg", timeout=20)
+    jpeg = fetch_file("/captures/latest.jpg")
     read = processor("/v1/image", jpeg, "image/jpeg", 60)
     for b in read.get("barcodes") or []:
         product = off_lookup(str(b.get("payload") or ""))
@@ -144,7 +163,7 @@ def handle_clip(path: str, folder: Path) -> None:
     started = time.monotonic()
     set_face("think")
     try:
-        _, wav = call("GET", DEVICE + "/files" + urllib.parse.quote(path), timeout=20)
+        wav = fetch_file(path)
         transcript = (processor("/v1/audio", wav, "audio/wav").get("transcript") or "").strip()
         print(f"heard: {transcript!r}", flush=True)
         if len(transcript) < 2:

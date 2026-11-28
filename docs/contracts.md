@@ -50,6 +50,7 @@ The single picture of the device that every screen draws. TypeScript source of t
       "kcalPerServing": 120,
       "kcalPer100g": 430,
       "servingSize": "28 g",
+      // for a guess rather than data: "estimate": true, and for a photo "kcalLow", "kcalHigh" (kcalPerServing is the middle)
       "source": "openfoodfacts"           // openfoodfacts | label | manual
     }
   }
@@ -91,9 +92,16 @@ A green blob with two large white eyes and dark pupils (see [docs/images/10-pand
 | `GET/POST /api/food/log` | ticket | the member's food log (section 6) |
 | `GET /api/strava/*` | ticket | Strava link and activities for the member (section 8) |
 | `GET /api/orbit` | ticket | places, visits and their notes for the member (section 9) |
+| `POST /api/scan` | **built** | `{ "photo"?: boolean }`: capture on the device, read barcode or label, log, show. With `photo: true` (Scan now, the voice agent) food with no barcode or label is estimated from the photo (`food.source: "photo"`, an estimate with a range, logged at the middle only when confidence is medium or high). The automatic scan on `aimed` never sends `photo`, so no photo leaves the Mac unasked |
+| `GET /api/diet` | **built** | kcal eaten and burned per day; `today.device` is `{ steps, kcal, distanceM }` counted by the device, or `null`, and is already inside `burned` |
+| `POST /api/agent/llm/chat/completions` | **built** | the voice agent's model, called by Agora's cloud with the per-call bearer key (see "Voice agent actions" below) |
 | `POST /api/chat/completions` | exists (quickstart) | OpenAI-compatible SSE; becomes Claude; called by Agora's cloud, so it needs its own secret |
 
 Route style follows the quickstart ([web/docs/ai/L1/04_conventions.md](../web/docs/ai/L1/04_conventions.md)): validate early, `400` for bad input, `500` for internal failures, short user-facing errors. Every member route returns `401` without a session and only ever the session member's own data.
+
+**Twin activity:** `TwinState.activity` is `{ steps, kcal, distanceM, day, walking, estimate: true }` when the device reports it (section 4). `GET /api/twin` saves it as the signed-in member's total for that day (the highest seen, so repeated reads and device restarts never double-count). There is one device and no pairing: its steps go to whoever's command centre is reading it.
+
+**Voice agent actions:** the model answers with one JSON object, `{ "say": string, "actions": [...] }`. `say` is spoken; `actions` may hold at most two of `{ "type": "log_food", "name", "kcal", "servings", "estimate" }`, `{ "type": "set_budget", "dailyKcal" }` and `{ "type": "remove_last" }` (the newest item logged today). The server checks each against the same limits as the routes, acts only for the member whose call it is, only on a turn where they spoke, once per turn (Agora resends and retries), and never logs on top of a scan that already logged. If an action fails, what actually happened is spoken instead of the model's sentence. A reply that is not that JSON is spoken as plain text and changes nothing. `server/talk.py` (talking to the device with no call) has no actions.
 
 ## 4. Device Lua app (device lane builds it)
 
@@ -115,7 +123,7 @@ One long-running Lua job on the ESP-Mosaico, using the firmware's `http_server` 
 
 **Voice (push to talk):** tapping the screen (or pressing the left key pad) records up to 6 s at 16 kHz mono and adds an event `{ type: "voice", path: "/voice/clip-<n>.wav" }`; fetch the clip with `GET /files/voice/clip-<n>.wav`. The web app publishes it into the live Agora call, records the agent's spoken reply, serves it on the shared network and sends it back with `POST /say`. Native Agora on the board is not possible (see [plan.md](../plan.md), design choices).
 
-**Activity from the device:** `state.activity` is `{ steps, distance_m, kcal, walking, estimate: true, weight_kg, height_cm, day }` for today, counted from the accelerometer while the device is carried (`lib/steps.lua`): distance = steps × 0.415 × height, kcal = distance × weight × 0.53 kcal per kg per km. It is an estimate (expect ±20 to 30%), it only sees movement while the device is on the person, and it is the walking energy above resting, so show it as "about" and never add it on top of a Strava activity for the same walk.
+**Activity from the device:** `state.activity` is `{ steps, distance_m, kcal, walking, estimate: true, weight_kg, height_cm, day }` for today, counted from the accelerometer while the device is carried (`lib/steps.lua`): distance = steps × 0.415 × height, kcal = distance × weight × 0.53 kcal per kg per km. It is an estimate (expect ±20 to 30%), it only sees movement while the device is on the person, and it is the walking energy above resting, so show it as "about". The web app counts it as kcal burned in the diet view; nothing yet stops a walk recorded by both the device and Strava from counting twice.
 
 **When to scan:** pose is estimated physically on the device (`lib/pose.lua`): gravity is tracked by fusing gyroscope and accelerometer, gravity is subtracted to get the true acceleration, and the vertical part is integrated into speed and height during each motion, reset at every rest. `lifted` therefore means the device actually rose about 3 cm or more, moved up faster than 0.12 m/s, or tilted 15 degrees or more while moving; a tap gives `moving` then `placed` and never `lifted`. **Capture on `aimed`**, not `lifted`: `aimed` fires once per motion when, after a lift, the device is held steady for 250 ms while tilted 20 degrees or more from where it lay or 5 cm or more above it. Putting it back down gives `placed` and no scan. Other events: `moving`, `placed`, `still`, and `dropped` (free fall, then an impact). `environment` also carries `tilt` (degrees from the resting attitude), `vz` (m/s) and `height` (m, the last motion's net rise).
 

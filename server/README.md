@@ -8,6 +8,8 @@ The local media processor: reads images and audio on this Mac with SekerinShotto
 | `nutrition.py` | reads kcal and serving size from nutrition label text (Malay and English labels) |
 | `tests/test_nutrition.py` | parser checks, standard Python |
 | `tests/test_processor.py` | end to end: starts the service, sends a rendered label and a rendered EAN-13 barcode, checks auth and clean-up |
+| `obsidian_notes.py` | writes the owner's food log as linked place and food notes into an Obsidian vault (`Mosaico/`), dry run unless `--commit` |
+| `tests/test_obsidian_notes.py` | dry run, write, idempotence, the person's own text kept, nothing outside `Mosaico/` touched |
 
 ## Run
 

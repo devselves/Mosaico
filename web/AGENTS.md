@@ -79,6 +79,7 @@ This quickstart is the base of ScamSOS (see `../plan.md`). Its own contracts liv
 - `lib/twin/types.ts`: the twin state shared with the ESP-Mosaico. Environment and radar fields are optional and owned by the device lane.
 - `lib/twin/mock.ts`: mock twin state, so the app runs without the device.
 - `app/api/twin/route.ts`: `GET /api/twin`, mock only for now.
+- `app/api/food/barcode/[code]/route.ts` + `lib/food/barcode.ts`: `GET /api/food/barcode/<code>`, Open Food Facts lookup mapped to `FoodItem`. It caches in memory (hits 24 h, misses 1 h, `X-Cache` header), stays under 90 calls a minute (`503` + `Retry-After`), and with `MOSAICO_MOCK=1` makes no network calls (only the mock product's barcode is found).
 - New env vars (`MOSAICO_MOCK`, `DEVICE_BASE_URL`, `DEVSELF_URL`, `ANTHROPIC_API_KEY`) are server-side only and are listed in `env.local.example`.
 
 ## Patterns

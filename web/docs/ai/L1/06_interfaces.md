@@ -52,6 +52,15 @@ No input. Reports whether required config is present, never the values.
 - `200` `{ "status": "ok", "checks": { "agoraAppId": true, "agoraAppCertificate": true }, "time": "..." }`
 - `503` `{ "status": "misconfigured", "checks": { ... false ... }, "time": "..." }` when an Agora env var is missing
 
+### `GET /api/food/barcode/<code>`
+
+Looks up a product on Open Food Facts (docs/contracts.md section 7) and returns a `FoodItem`:
+
+- `200` `{ "barcode", "name", "brand"?, "kcalPerServing"?, "kcalPer100g"?, "servingSize"?, "source": "openfoodfacts" }`. kcal falls back to kJ ÷ 4.184; blank fields are omitted, never 0. Found products are cached for 24 h.
+- Errors are `{ "error": string }`: `400` when the code isn't 8 to 14 digits; `404` for an unknown product (cached for 1 h); `503` with `Retry-After` past 90 lookups a minute or when Open Food Facts answers 429; `502` when it fails or times out (8 s).
+- `X-Cache` is `miss`, `hit`, `mock`, or `none` on errors that never reached the cache.
+- With `MOSAICO_MOCK=1` there are no network calls: the mock product's barcode returns it, and any other barcode is `404`.
+
 ### `POST /api/chat/completions`
 
 Optional SSE proxy path (not default runtime path). Requires `NEXT_LLM_API_KEY` and `NEXT_LLM_URL` when used.

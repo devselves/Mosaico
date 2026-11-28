@@ -1,6 +1,8 @@
 # ScamSOS × Mosaico: plan
 
-Hackathon build. Status as of 2026-11-28: plan only, no code yet. Not a git repo yet.
+Hackathon build. Status as of 2026-11-28: plan and docs only, no code yet. Next: phase 0.
+
+Related docs: [the sketches and reference images](docs/sketches.md), [what we found on the device](docs/device.md).
 
 ## The idea
 
@@ -12,7 +14,7 @@ An inspector companion. The ESP-Mosaico is the physical device in your hand: it 
 | Face | PandAI (`~/Projects/Hobby/PandAI`, `src/blob.rs`, moods CALM, BUSY, THINK, ALERT, FOCUS) | the companion's face, on the device and on the twin |
 | Radar | reapan (`~/Projects/Hobby/REA/device-mcp`, `scan.json`, rings -50/-70/-90 dBm) | nearby-device awareness, on the device and on the twin |
 | Evidence and topics | SekerinShotto (MCP: `search`, `related`, `case_new`; topics such as `topic/security`, `topic/health`) | corroborating a finding against what you have already saved, and filing it as a case |
-| Hardware | ESP-Mosaico on ESP-Claw firmware, HTTP API at `http://10.227.13.181` | capture and display |
+| Hardware | ESP-Mosaico on ESP-Claw firmware, HTTP API on the LAN ([device.md](docs/device.md)) | capture and display |
 
 "Identical" (my reading, to confirm): one shared twin state (face mood, radar nodes, sensors, last verdict), drawn the same way on the device screen, in the web app and in panvim.
 
@@ -83,12 +85,13 @@ One phase per commit, with a review stop between phases. Phases 0 to 4 make a de
 | IMU fitted to this board, chip model | not verified |
 | Agora quickstart has a custom LLM route (`app/api/chat/completions`) and BYOK settings | verified from the repo |
 | Node 24, pnpm, cloudflared, Tailscale on the Mac | verified |
-| Agora CLI | not installed |
+| Agora CLI 0.2.10, signed in, one project | verified |
 | An existing ScamSOS project | none found on disk or in GitHub repos; it starts from the quickstart |
+| This repo | public on GitHub; `.env*` files are ignored and must stay out of it |
 
 ## Open questions
 
 - Deadline and judging criteria.
-- Agora account and an Anthropic API key.
+- An Anthropic API key (goes in `.env.local`, never committed).
 - Is the reading of "identical" right (one twin state drawn the same everywhere)?
-- May I `git init` this folder so each phase is a commit?
+- Does the quickstart get scaffolded into this repo's root, or into a `web/` folder beside the device code? The plan assumes `web/`.

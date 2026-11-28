@@ -295,7 +295,12 @@ export default function LandingPage({ memberName }: { memberName: string }) {
         </div>
 
         <aside className="flex shrink-0 flex-col gap-3 border-t border-border p-4 lg:w-80 lg:overflow-y-auto lg:border-l lg:border-t-0">
-          <TwinPanel />
+          {/* Its own boundary: a bad twin state must never take down the page or a live call. */}
+          <ErrorBoundary
+            fallback={<CommandCentrePanel title="Twin" note="The twin couldn't be shown. Refresh the page to try again." />}
+          >
+            <TwinPanel />
+          </ErrorBoundary>
           <CommandCentrePanel
             title="Diet"
             note="Your kilocalories in against kilocalories burned will show here."

@@ -24,6 +24,7 @@ import {
 import { AgentVisualizer } from 'agora-agent-uikit';
 import { MicButtonWithVisualizer } from 'agora-agent-uikit/rtc';
 import { DEFAULT_AGENT_UID } from '@/lib/agora';
+import { useDeviceVoiceBridge } from './useDeviceVoiceBridge';
 import {
   getCurrentInProgressMessage,
   getMessageList,
@@ -377,6 +378,17 @@ export default function ConversationComponent({
 
   // Publish local mic once the track exists; usePublish waits for RTC connection.
   usePublish([localMicrophoneTrack]);
+
+  // Push-to-talk on the Mosaico: its voice clips join this call, and the
+  // agent's reply plays from the device (#44). Inert without a real device.
+  useDeviceVoiceBridge({
+    client,
+    active: joinSuccess,
+    agentAudio: remoteUsers.find((u) => String(u.uid) === agentUID)?.audioTrack,
+    agentState: agentState ?? null,
+    micTrack: localMicrophoneTrack,
+    micEnabled: isEnabled,
+  });
 
   useClientEvent(client, 'user-joined', (user) => {
     if (user.uid.toString() === agentUID) setIsAgentConnected(true);

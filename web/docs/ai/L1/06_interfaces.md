@@ -68,6 +68,11 @@ A members-only proxy to the device (docs/contracts.md section 4). `GET` `ping`, 
 - `401` without a session; `404` for any other route; `405` for the wrong method; `400` for a non-JSON body; `413` for a body over 16 KB; `502` when the device doesn't answer (2 s, 10 s for capture and files).
 - With `MOSAICO_MOCK=1` or no `DEVICE_BASE_URL`: `state` and `ping` give mock data, posts give `204`, and captures and clips give `503`.
 
+### `POST /api/device/audio`, `GET /api/device/audio/<id>.wav`
+
+- Upload (member only): body `audio/wav` (also `audio/x-wav` or `audio/wave`; RIFF/WAVE, 3 MB max) → `200 { "id", "url", "sent" }`. When a device and `MOSAICO_LAN_URL` are set, the server sends the device `POST /api/lua/twin/say { url }` (`sent: true` if it accepted). `401` without a session; `415` for anything not WAV; `413` over 3 MB.
+- Fetch: no session (the device can't sign in); the id is 128 random bits and expires after 5 minutes. `200 audio/wav`, otherwise `404`.
+
 ### `GET /api/twin`
 
 A `TwinState`. With `DEVICE_BASE_URL` set and the device answering within 2 s it has `source: "device"`, normalised `device`, `face` and `environment`, an empty radar and `verdict: null`. Otherwise it is the mock (`source: "mock"`). `401` without a session.

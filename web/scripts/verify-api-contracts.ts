@@ -1143,7 +1143,119 @@ async function verifyTeamRoutes() {
   }
 }
 
+async function verifyDeviceVoiceBridge() {
+  const { newVoiceEvents, encodeWav } = await import('../lib/device/voice');
+  const { createAudioHandlers } = await import('../lib/device/audio-routes');
+  const { putAudio, getAudio } = await import('../lib/device/audio-store');
+
+  // Events: the first poll only sets the cursor; later voice events are played in order.
+  const old = { uptime: 100, events: [{ seq: 3, type: 'voice', path: '/voice/clip-1.wav' }] };
+  const first = newVoiceEvents(old, null);
+  assert(first.clips.length === 0 && first.cursor.seq === 3, 'clips from before the call should not be played');
+  const next = newVoiceEvents(
+    {
+      uptime: 140,
+      events: [
+        { seq: 5, type: 'voice', path: '/voice/clip-3.wav' },
+        { seq: 4, type: 'voice', path: '/voice/clip-2.wav' },
+        { seq: 6, type: 'lifted' },
+        { seq: 7, type: 'voice', path: '/files/../secret.wav' },
+      ],
+    },
+    first.cursor,
+  );
+  assert(
+    JSON.stringify(next.clips) === JSON.stringify(['/voice/clip-2.wav', '/voice/clip-3.wav']),
+    `new voice clips should play in order, and odd paths never: got ${next.clips}`,
+  );
+  assert(next.cursor.seq === 7, 'the cursor should move past every event seen');
+  const rebooted = newVoiceEvents({ uptime: 5, events: [{ seq: 1, type: 'voice', path: '/voice/clip-1.wav' }] }, next.cursor);
+  assert(
+    rebooted.clips.length === 1 && rebooted.cursor.seq === 1,
+    'after a device restart (lower uptime) its new events should still play',
+  );
+  assert(newVoiceEvents({}, next.cursor).clips.length === 0, 'no events means no clips');
+
+  // WAV: mono 16-bit PCM, downsampled 48 kHz -> 16 kHz.
+  const tone = new Float32Array(4800).map((_, i) => Math.sin(i / 10) * 0.5);
+  const wav = encodeWav([tone.subarray(0, 2400), tone.subarray(2400)], 48000);
+  const view = new DataView(wav.buffer);
+  const tag = (at: number) => String.fromCharCode(...wav.subarray(at, at + 4));
+  assert(tag(0) === 'RIFF' && tag(8) === 'WAVE' && tag(12) === 'fmt ' && tag(36) === 'data', 'the WAV header should be valid');
+  assert(view.getUint16(22, true) === 1 && view.getUint32(24, true) === 16000, 'the WAV should be mono at 16 kHz');
+  assert(view.getUint32(40, true) === 1600 * 2 && wav.byteLength === 44 + 3200, '0.1 s at 16 kHz should be 1600 samples');
+  const silent = encodeWav([new Float32Array(0)], 48000);
+  assert(silent.byteLength === 44, 'no audio should give an empty but valid WAV');
+
+  // Audio routes.
+  const env = { base: process.env.DEVICE_BASE_URL, mock: process.env.MOSAICO_MOCK, lan: process.env.MOSAICO_LAN_URL };
+  const said: { url: string; body: string }[] = [];
+  const fakeDevice = (async (url: string, init?: RequestInit) => {
+    said.push({ url, body: String(init?.body) });
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const { POST, GET } = createAudioHandlers(fakeDevice);
+  const upload = (body: BodyInit, type = 'audio/wav', session = true) =>
+    POST(
+      new NextRequest('http://localhost:3000/api/device/audio', {
+        method: 'POST',
+        body,
+        ...(session ? withSession({ headers: { 'content-type': type } }) : { headers: { 'content-type': type } }),
+      }),
+    );
+  const fetchAudio = (file: string) =>
+    GET(new NextRequest(`http://localhost:3000/api/device/audio/${file}`), { params: Promise.resolve({ file }) });
+
+  try {
+    process.env.DEVICE_BASE_URL = 'http://device.test';
+    process.env.MOSAICO_LAN_URL = 'http://192.168.43.10:3000/';
+    delete process.env.MOSAICO_MOCK;
+
+    assert((await upload(wav as BodyInit, 'audio/wav', false)).status === 401, 'uploading should need a session');
+    assert((await upload('hello', 'text/plain')).status === 415, 'only audio/wav should be accepted');
+    assert((await upload('not a wav file at all, not even close to one'.repeat(2))).status === 415, 'a body that is not WAV should be refused');
+    assert((await upload(new Uint8Array(3 * 1024 * 1024 + 1) as BodyInit)).status === 413, 'over 3 MB should be refused');
+
+    const res = await upload(wav as BodyInit);
+    const body = await getJson(res);
+    assert(res.status === 200 && body.sent === true, 'a WAV upload should be stored and sent to the device');
+    assert(
+      body.url === `http://192.168.43.10:3000/api/device/audio/${body.id}.wav`,
+      'the device should be given the reply at the Mac address on the shared network',
+    );
+    assert(said.length === 1 && said[0].url === 'http://device.test/api/lua/twin/say', 'the device should be told to say it');
+    assert(JSON.parse(said[0].body).url === body.url, 'say should carry the reply URL');
+    assert(String(body.id).length === 22, 'the id should be 128 random bits');
+
+    const got = await fetchAudio(`${body.id}.wav`);
+    assert(
+      got.status === 200 && got.headers.get('content-type') === 'audio/wav' && (await got.arrayBuffer()).byteLength === wav.byteLength,
+      'the device should be able to fetch the reply without a session',
+    );
+    assert((await fetchAudio('AAAAAAAAAAAAAAAAAAAAAA.wav')).status === 404, 'an unknown id should be 404');
+    assert((await fetchAudio('../../etc.wav')).status === 404, 'a malformed id should be 404');
+    assert((await fetchAudio(`${body.id}.mp3`)).status === 404, 'only .wav should be served');
+
+    const expiring = putAudio(new Uint8Array([1]), 0);
+    assert(getAudio(expiring, 1000) !== null && getAudio(expiring, 5 * 60 * 1000 + 1) === null, 'a reply should expire after 5 minutes');
+
+    delete process.env.MOSAICO_LAN_URL;
+    const noLan = await getJson(await upload(wav as BodyInit));
+    assert(noLan.sent === false && noLan.url === null && said.length === 1, 'without MOSAICO_LAN_URL the device is not told');
+    process.env.MOSAICO_LAN_URL = 'http://192.168.43.10:3000';
+    process.env.MOSAICO_MOCK = '1';
+    const mock = await getJson(await upload(wav as BodyInit));
+    assert(mock.sent === false && said.length === 1, 'mock mode should never call the device');
+  } finally {
+    for (const [k, v] of [['DEVICE_BASE_URL', env.base], ['MOSAICO_MOCK', env.mock], ['MOSAICO_LAN_URL', env.lan]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
 async function main() {
+  await verifyDeviceVoiceBridge();
   await verifyTeamRoutes();
   await verifyDeviceProxy();
   await verifySignInRaceAndGates();

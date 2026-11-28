@@ -15,6 +15,9 @@ const CAPTURE_TIMEOUT_MS = 10_000;
 const PROCESSOR_TIMEOUT_MS = 20_000;
 const VERDICT_TIMEOUT_MS = 2000;
 const BARCODE = /^\d{8,14}$/;
+// One device, possibly several command-centre tabs: a lift is seen by every
+// open tab, so only one scan runs at a time, then a short cooldown.
+const COOLDOWN_MS = 5000;
 
 type ProcessorReading = {
   barcodes?: { payload?: unknown }[];
@@ -74,6 +77,7 @@ type Deps = { fetchImpl?: typeof fetch; now?: () => Date };
 
 export function createScanHandler({ fetchImpl = fetch, now = () => new Date() }: Deps = {}) {
   const lookup = createBarcodeLookup({ fetchImpl });
+  let busyUntil = 0; // ms; Infinity while a scan runs
   const json = (body: unknown, status = 200) =>
     NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 
@@ -116,6 +120,18 @@ export function createScanHandler({ fetchImpl = fetch, now = () => new Date() }:
     }
 
     const t = now();
+    if (t.getTime() < busyUntil) {
+      return json({ error: 'A scan is already running. Try again in a moment.' }, 409);
+    }
+    busyUntil = Infinity;
+    try {
+      return await runScan(session.name, t, mock, base, processor, token);
+    } finally {
+      busyUntil = now().getTime() + COOLDOWN_MS;
+    }
+  };
+
+  async function runScan(member: string, t: Date, mock: boolean, base: string | null, processor?: string, token?: string) {
     let item: FoodItem | null = null;
     try {
       if (mock) {
@@ -139,11 +155,11 @@ export function createScanHandler({ fetchImpl = fetch, now = () => new Date() }:
 
     let entry: FoodLogEntry | undefined;
     if (item?.kcalPerServing !== undefined) {
-      entry = addEntry(session.name, { at: t.toISOString(), food: item, servings: 1, kcal: item.kcalPerServing, source: 'device' });
+      entry = addEntry(member, { at: t.toISOString(), food: item, servings: 1, kcal: item.kcalPerServing, source: 'device' });
     }
-    const today = listEntries(session.name, startOfKlDay(t)).reduce((sum, e) => sum + e.kcal, 0);
+    const today = listEntries(member, startOfKlDay(t)).reduce((sum, e) => sum + e.kcal, 0);
     const verdict = toVerdict(item, today, Boolean(entry), t.toISOString(), mock ? undefined : '/api/device/capture/latest');
-    lastScans.set(session.name, verdict);
+    lastScans.set(member, verdict);
 
     if (!mock) {
       // Best effort: the scan is logged and on the twin even if the device misses it.
@@ -156,5 +172,5 @@ export function createScanHandler({ fetchImpl = fetch, now = () => new Date() }:
       }).catch(() => undefined);
     }
     return json({ verdict, ...(entry ? { entry } : {}) });
-  };
+  }
 }

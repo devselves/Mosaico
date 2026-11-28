@@ -1455,7 +1455,9 @@ async function verifyScan() {
     if (url === 'http://device.test/api/lua/twin/verdict') return new Response(null, { status: 204 });
     return Response.json({}, { status: 404 });
   }) as typeof fetch;
-  const scan = createScanHandler({ fetchImpl: fake, now: () => new Date('2026-11-28T04:00:00Z') });
+  // Each call moves the clock 6 s, past the 5 s cooldown between scans.
+  let clock = Date.parse('2026-11-28T04:00:00Z');
+  const scan = createScanHandler({ fetchImpl: fake, now: () => new Date((clock += 6000)) });
 
   try {
     for (const k of keys.slice(1)) delete process.env[k];
@@ -1495,11 +1497,21 @@ async function verifyScan() {
     reading = { status: 'ok', barcodes: [], nutrition: { read: 'label', kcalPer100g: 500 } };
     const per100 = (await getJson(await scan(req('/api/scan')))) as { verdict: { signals: string[] }; entry?: unknown };
     assert(!per100.entry && per100.verdict.signals.includes('not logged: no kcal per serving'), 'kcal per 100 g alone should be shown, not logged');
+    // Two tabs see the same lift: only one scan runs.
+    const slow = createScanHandler({
+      fetchImpl: (async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/capture')) await new Promise((r) => setTimeout(r, 50));
+        return fake(url, init);
+      }) as typeof fetch,
+      now: () => new Date((clock += 1)),
+    });
+    const both = await Promise.all([slow(req('/api/scan')), slow(req('/api/scan'))]);
+    assert(both.map((r) => r.status).sort().join() === '200,409', 'a second scan while one runs should be 409');
     reading = { status: 'empty', barcodes: [], nutrition: { read: 'none' } };
     const none = (await getJson(await scan(req('/api/scan')))) as { verdict: { summary: string }; entry?: unknown };
     assert(!none.entry && /Couldn't read/.test(none.verdict.summary), 'nothing read should be said plainly, and not logged');
     const today = listEntries('Scanner', startOfKlDay(new Date('2026-11-28T04:00:00Z')));
-    assert(today.length === 2, `only real readings should be in the log (got ${today.length})`);
+    assert(today.length === 2, `only the barcode and label readings should be in the log (got ${today.length})`);
   } finally {
     closeFoodLog();
     rmSync(dir, { recursive: true, force: true });

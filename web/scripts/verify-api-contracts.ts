@@ -608,7 +608,7 @@ async function verifyFaceMoods() {
 }
 
 async function verifySignIn() {
-  const { createSignInHandler, MOCK_MEMBER_CODE } = await import('../lib/auth/signin');
+  const { createSignInHandler, newLimiterState, MOCK_MEMBER_CODE } = await import('../lib/auth/signin');
   const { GET: session } = await import('../app/api/auth/session/route');
   const { POST: signOut } = await import('../app/api/auth/signout/route');
   const { GET: twin } = await import('../app/api/twin/route');
@@ -619,7 +619,7 @@ async function verifySignIn() {
     called++;
     assert(url === 'https://devself.test/whoami', 'sign-in should ask devself /whoami');
     const token = new Headers(init?.headers).get('authorization');
-    if (token === 'Bearer good-code-123') return Response.json({ ok: true, role: 'member', name: 'Alice' });
+    if (token === 'Bearer good-code-123') return Response.json({ ok: true, role: 'member', name: 'Alice', team: true });
     if (token === 'Bearer admin-token-123') return Response.json({ ok: true, role: 'admin' });
     if (token === 'Bearer locked-code-123') {
       return Response.json({ error: 'locked' }, { status: 429, headers: { 'retry-after': '120' } });
@@ -641,19 +641,27 @@ async function verifySignIn() {
   delete process.env.MOSAICO_MOCK;
 
   let t = 1_000_000;
-  const POST = createSignInHandler({ fetchImpl, now: () => t });
   const cookieOf = (res: Response, name: string) =>
     res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`)) ?? '';
-  const signIn = (code: string, cookie = '', raw = false) =>
+  const handler = (state = newLimiterState()) => createSignInHandler({ fetchImpl, now: () => t, state });
+  type Opts = { cookie?: string; raw?: boolean; headers?: Record<string, string>; host?: string };
+  const signInWith = (POST: ReturnType<typeof handler>) => (code: string, opts: Opts = {}) =>
     POST(
-      new NextRequest('http://localhost:3000/api/auth/signin', {
+      new NextRequest(`http://${opts.host ?? 'localhost:3000'}/api/auth/signin`, {
         method: 'POST',
-        body: raw ? code : JSON.stringify({ code }),
-        headers: cookie ? { cookie } : {},
+        body: opts.raw ? code : JSON.stringify({ code }),
+        headers: {
+          'content-type': 'application/json',
+          ...(opts.cookie ? { cookie: opts.cookie } : {}),
+          ...(opts.headers ?? {}),
+        },
       }),
     );
 
   try {
+    const state = newLimiterState();
+    const signIn = signInWith(handler(state));
+
     const ok = await signIn('good-code-123');
     const okText = await ok.clone().text();
     const sessionCookie = cookieOf(ok, 'mosaico_session');
@@ -662,6 +670,7 @@ async function verifySignIn() {
       /HttpOnly/i.test(sessionCookie) && /SameSite=strict/i.test(sessionCookie),
       'the session cookie should be httpOnly and SameSite=Strict',
     );
+    assert(!/;\s*Secure/i.test(sessionCookie), 'Secure should follow NODE_ENV (not production here), not the request');
     assert(
       !sessionCookie.includes('good-code') && !okText.includes('good-code'),
       'the code should not be in the cookie or the body',
@@ -672,14 +681,31 @@ async function verifySignIn() {
     );
     assert(me.status === 200 && (await me.json()).name === 'Alice', 'the session should survive a reload');
 
+    // Requests that never reach devself.
     const before = called;
-    assert((await signIn('{bad', '', true)).status === 400 && called === before, 'a malformed body should not reach devself');
-    assert((await signIn('   ')).status === 400 && called === before, 'a blank code should not reach devself');
+    assert((await signIn('{bad', { raw: true })).status === 400, 'a malformed body should be 400');
+    assert((await signIn('   ')).status === 400, 'a blank code should be 400');
+    assert(
+      (await signIn('x', { headers: { 'content-type': 'text/plain' } })).status === 415,
+      'a non-JSON content type should be 415 (a cross-site form can only send text/plain)',
+    );
+    assert(
+      (await signIn('x', { headers: { origin: 'https://evil.example' } })).status === 403,
+      'a request from another origin should be refused',
+    );
+    assert(
+      (await signIn('x', { headers: { 'sec-fetch-site': 'cross-site' } })).status === 403,
+      'a cross-site fetch should be refused',
+    );
+    assert(
+      (await signIn('x', { headers: { origin: 'http://localhost:3000', 'sec-fetch-site': 'same-origin' } })).status === 401,
+      'a same-origin request should go through (this one is a wrong code)',
+    );
+    assert(called === before + 1, 'refused requests should never reach devself');
+    state.wrong = 0; // forget that one wrong code for the counts below
 
     const admin = await signIn('admin-token-123');
     assert(admin.status === 403 && !cookieOf(admin, 'mosaico_session'), 'the admin token should not get a session');
-    const locked = await signIn('locked-code-123');
-    assert(locked.status === 429 && locked.headers.get('retry-after') === '120', 'the devself lockout should pass through');
     assert((await signIn('down-code-123')).status === 502, 'devself being down should be a 502');
 
     // One browser: five wrong codes reach devself, the sixth does not.
@@ -688,25 +714,55 @@ async function verifySignIn() {
     const browserA = cookieOf(first, 'mosaico_client').split(';')[0];
     assert(browserA, 'the first attempt should mark the browser');
     for (let i = 2; i <= 5; i++) {
-      assert((await signIn(`wrong-${i}`, browserA)).status === 401, `wrong code ${i} should be refused`);
+      assert((await signIn(`wrong-${i}`, { cookie: browserA })).status === 401, `wrong code ${i} should be refused`);
     }
     const callsAfterFive = called;
-    const sixth = await signIn('wrong-6', browserA);
+    const sixth = await signIn('wrong-6', { cookie: browserA });
     assert(sixth.status === 429 && called === callsAfterFive, 'the 6th rapid wrong code should be refused without calling devself');
     assert(Number(sixth.headers.get('retry-after')) > 0, 'the refusal should say when to retry');
 
-    // In total: 7 wrong codes across browsers, then nobody reaches devself.
+    // In total: 7 wrong codes since the last success, then nobody reaches devself.
     const b1 = await signIn('wrong-b1');
     const browserB = cookieOf(b1, 'mosaico_client').split(';')[0];
-    assert((await signIn('wrong-b2', browserB)).status === 401, 'the 7th wrong code in total still reaches devself');
+    assert((await signIn('wrong-b2', { cookie: browserB })).status === 401, 'the 7th wrong code in total still reaches devself');
     const callsAtSeven = called;
-    const eighth = await signIn('good-code-123', browserB);
-    assert(eighth.status === 429 && called === callsAtSeven, 'past 7 wrong codes in total nobody should reach devself');
+    assert((await signIn('good-code-123', { cookie: browserB })).status === 429 && called === callsAtSeven, 'past 7 wrong codes nobody should reach devself');
 
-    t += 15 * 60 * 1000 + 1;
-    assert((await signIn('good-code-123', browserA)).status === 200, 'the limits should reset after 15 minutes');
+    // devself's count never decays, so neither does this one.
+    t += 16 * 60 * 1000;
+    assert(
+      (await signIn('good-code-123', { cookie: browserA })).status === 429 && called === callsAtSeven,
+      'waiting 15 minutes should not reset the shared count (devself does not decay it)',
+    );
 
-    // Sign out ends the session.
+    // A successful sign-in resets the count, as devself does.
+    // Read through a function, so TypeScript doesn't narrow the count after each assert.
+    const wrongIn = (st: { wrong: number }) => st.wrong;
+    const resetState = newLimiterState();
+    const signIn2 = signInWith(handler(resetState));
+    for (let i = 0; i < 4; i++) await signIn2(`wrong-r${i}`);
+    assert(wrongIn(resetState) === 4, 'wrong codes should be counted');
+    assert((await signIn2('good-code-123')).status === 200 && wrongIn(resetState) === 0, 'a successful sign-in should reset the count');
+
+    // An observed devself lock: refuse without calling until it ends, then the count resets.
+    const lockState = newLimiterState();
+    lockState.wrong = 6;
+    const signIn3 = signInWith(handler(lockState));
+    const locked = await signIn3('locked-code-123');
+    assert(locked.status === 429 && locked.headers.get('retry-after') === '120', 'the devself lockout should pass through');
+    const callsAtLock = called;
+    assert((await signIn3('good-code-123')).status === 429 && called === callsAtLock, 'during the lock devself should not be asked');
+    t += 121 * 1000;
+    assert((await signIn3('good-code-123')).status === 200 && wrongIn(lockState) === 0, 'after the lock ends the count should reset');
+
+    // Sign out: refused cross-site; otherwise ends the session.
+    const crossOut = await signOut(
+      new NextRequest('http://localhost:3000/api/auth/signout', {
+        method: 'POST',
+        headers: { cookie: sessionPair, origin: 'https://evil.example' },
+      }),
+    );
+    assert(crossOut.status === 403, 'a cross-site sign-out should be refused');
     const out = await signOut(
       new NextRequest('http://localhost:3000/api/auth/signout', { method: 'POST', headers: { cookie: sessionPair } }),
     );
@@ -719,20 +775,20 @@ async function verifySignIn() {
     const gated = await twin(new NextRequest('http://localhost:3000/api/twin'));
     assert(gated.status === 401, 'gated routes should answer 401 without a session');
 
-    // Mock mode works only with no DEVSELF_URL; without either, sign-in is unavailable.
+    // Mock mode: only with no DEVSELF_URL, and only on this machine's loopback address.
     delete process.env.DEVSELF_URL;
-    const MockPOST = createSignInHandler({ fetchImpl, now: () => t });
-    const mockReq = (code: string) =>
-      MockPOST(
-        new NextRequest('http://localhost:3000/api/auth/signin', { method: 'POST', body: JSON.stringify({ code }) }),
-      );
-    assert((await mockReq(MOCK_MEMBER_CODE)).status === 503, 'without DEVSELF_URL or mock mode sign-in should be unavailable');
+    const mockSignIn = signInWith(handler());
+    assert((await mockSignIn(MOCK_MEMBER_CODE)).status === 503, 'without DEVSELF_URL or mock mode sign-in should be unavailable');
     process.env.MOSAICO_MOCK = '1';
-    const mocked = await mockReq(MOCK_MEMBER_CODE);
-    assert(mocked.status === 200 && (await mocked.json()).name === 'Mock member', 'mock mode should accept the mock code');
+    const mocked = await mockSignIn(MOCK_MEMBER_CODE);
+    assert(mocked.status === 200 && (await mocked.json()).name === 'Mock member', 'mock mode should accept the mock code on localhost');
+    assert(
+      (await mockSignIn(MOCK_MEMBER_CODE, { host: '192.168.1.5:3000' })).status === 503,
+      'the mock code should not work from the shared network',
+    );
 
     const all = logged.join('\n');
-    assert(!CODES.some((c) => all.includes(c)) && !/wrong-(\d|b\d)/.test(all), 'no code should appear in a log line');
+    assert(!CODES.some((c) => all.includes(c)) && !/wrong-(\d|b\d|r\d)/.test(all), 'no code should appear in a log line');
   } finally {
     Object.assign(console, original);
     if (env.url === undefined) delete process.env.DEVSELF_URL;
@@ -743,7 +799,7 @@ async function verifySignIn() {
 }
 
 async function verifySignInRaceAndGates() {
-  const { createSignInHandler } = await import('../lib/auth/signin');
+  const { createSignInHandler, newLimiterState } = await import('../lib/auth/signin');
 
   // Wrong codes sent at the same moment must not get past the limits together.
   let called = 0;
@@ -757,13 +813,13 @@ async function verifySignInRaceAndGates() {
   const env = process.env.DEVSELF_URL;
   process.env.DEVSELF_URL = 'https://devself.test';
   try {
-    const POST = createSignInHandler({ fetchImpl: slowWrong, now: () => 5_000_000 });
+    const POST = createSignInHandler({ fetchImpl: slowWrong, now: () => 5_000_000, state: newLimiterState() });
     const attempt = (i: number, cookie?: string) =>
       POST(
         new NextRequest('http://localhost:3000/api/auth/signin', {
           method: 'POST',
           body: JSON.stringify({ code: `race-${i}` }),
-          headers: cookie ? { cookie } : {},
+          headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
         }),
       );
     const browser = 'mosaico_client=race-browser-0000000001';
@@ -772,14 +828,14 @@ async function verifySignInRaceAndGates() {
     assert(oneBrowser.filter((r) => r.status === 429).length === 3, 'the other 3 should be refused');
 
     called = 0;
-    const POST2 = createSignInHandler({ fetchImpl: slowWrong, now: () => 5_000_000 });
+    const POST2 = createSignInHandler({ fetchImpl: slowWrong, now: () => 5_000_000, state: newLimiterState() });
     const many = await Promise.all(
       Array.from({ length: 10 }, (_, i) =>
         POST2(
           new NextRequest('http://localhost:3000/api/auth/signin', {
             method: 'POST',
             body: JSON.stringify({ code: `race-b${i}` }),
-            headers: { cookie: `mosaico_client=race-browser-${String(i).padStart(10, '0')}` },
+            headers: { 'content-type': 'application/json', cookie: `mosaico_client=race-browser-${String(i).padStart(10, '0')}` },
           }),
         ),
       ),

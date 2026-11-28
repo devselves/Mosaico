@@ -97,15 +97,15 @@ export function TwinPanel() {
         )}
 
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className={device.online ? 'text-foreground' : 'text-destructive'}>
-            {device.online ? 'Online' : 'Offline'}
+          <span className={device?.online ? 'text-foreground' : 'text-destructive'}>
+            {device?.online ? 'Online' : 'Offline'}
           </span>
           {/* The device omits fields it can't read (contracts section 1), so test the type, not null. */}
-          {typeof device.battery === 'number' && (
+          {typeof device?.battery === 'number' && (
             <span className="text-muted-foreground">Battery {Math.round(device.battery)}%</span>
           )}
-          <span className="text-muted-foreground">Mood {capitalize(face.mood)}</span>
-          {typeof device.operator === 'string' && device.operator && (
+          <span className="text-muted-foreground">Mood {capitalize(face?.mood ?? 'calm')}</span>
+          {typeof device?.operator === 'string' && device.operator && (
             <span className="text-muted-foreground">Held by {device.operator}</span>
           )}
           {twin.source === 'mock' && (
@@ -187,7 +187,7 @@ export function TwinPanel() {
                   ))}
                 </dl>
               )}
-              {verdict.signals.length > 0 && (
+              {Array.isArray(verdict.signals) && verdict.signals.length > 0 && (
                 <ul className="flex flex-wrap gap-1">
                   {verdict.signals.map((s, i) => (
                     <li key={`${i}-${s}`} className="rounded bg-muted px-1.5 py-0.5 text-xs">

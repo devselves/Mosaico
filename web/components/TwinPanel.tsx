@@ -7,6 +7,7 @@ import { environmentRows, foodRows } from '@/lib/twin/format';
 import { CommandCentrePanel } from './CommandCentrePanel';
 import { TwinRadar } from './TwinRadar';
 import { TwinFace } from './TwinFace';
+import { Twin3D } from './Twin3D';
 import { useScanOnLift } from './useScanOnLift';
 
 const POLL_MS = 2000;
@@ -119,7 +120,7 @@ export function TwinPanel() {
   return (
     <CommandCentrePanel title="Twin">
       <div className="flex flex-col gap-4 text-sm">
-        <TwinFace mood={face?.mood ?? 'calm'} />
+        <Twin3D twin={twin} fallback={<TwinFace mood={face?.mood ?? 'calm'} />} />
         {stale && (
           <p role="status" className="text-xs text-destructive">
             Couldn&apos;t reach the twin. Showing the update from {time(twin.updatedAt)}.

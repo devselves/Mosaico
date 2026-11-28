@@ -75,7 +75,7 @@ A members-only proxy to the device (docs/contracts.md section 4). `GET` `ping`, 
 
 ### `GET /api/twin`
 
-A `TwinState`. With `DEVICE_BASE_URL` set and the device answering within 2 s it has `source: "device"`, normalised `device`, `face` and `environment`, an empty radar and `verdict: null`. Otherwise it is the mock (`source: "mock"`). `401` without a session.
+A `TwinState`. With `DEVICE_BASE_URL` set and the device answering within 2 s it has `source: "device"`, normalised `device`, `face` and `environment`, `screen` (the device's own `view` and `showing_result`, when it reports them), an empty radar and `verdict: null`. Otherwise it is the mock (`source: "mock"`, no `screen`). `401` without a session.
 
 ### `GET /api/health`
 

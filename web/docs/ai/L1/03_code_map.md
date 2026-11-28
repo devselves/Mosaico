@@ -30,7 +30,8 @@ types/               Shared TypeScript route/component contracts
 - `TwinPanel.tsx`: polls `GET /api/twin` every 2 s (no overlapping polls, stops on unmount), renders the twin state, keeps the last state with a stale notice when a poll fails.
 - `TeamPanel.tsx`: devself projects and coming events from `/api/team/*`, loaded once; a 403 gives the team-only note, and a 401 reloads to sign-in.
 - `TwinRadar.tsx`: decorative SVG radar (the Nearby list is the text version); numbered like the list, owned nodes marked, new nodes flare (no motion under reduced motion).
-- `TwinFace.tsx`: canvas PandAI face; requestAnimationFrame only while easing or for moving moods (alert is drawn once); static under reduced motion; HiDPI-sharp.
+- `TwinFace.tsx`: canvas PandAI face; requestAnimationFrame only while easing or for moving moods (alert is drawn once); static under reduced motion; HiDPI-sharp. Now the fallback when the 3D twin can't run.
+- `Twin3D.tsx`: the 3D twin at the top of the Twin panel. Loads `three` on the client only (dynamic import), draws `public/models/esp-mosaico.glb` from the twin state, and shows its `fallback` (the 2D face) if WebGL or the model fails. Read-only: nothing in it writes to the device.
 - `ConversationComponent.tsx`: RTC join, mic publish, toolkit init, transcript/metrics/issues state.
 - `QuickstartConversationLayout.tsx`: in-call framing and slots.
 - `QuickstartTranscriptPanel.tsx`: live transcript panel.
@@ -44,6 +45,8 @@ types/               Shared TypeScript route/component contracts
 - `twin/format.ts`: `environmentRows`, display rows for whichever twin environment fields are present.
 - `twin/radar.ts`: `radarFraction`/`radarPoint`, reapan's rssi-to-distance formula shared with the device (contracts section 1); the angle is for drawing only.
 - `twin/face.ts`: `FACE_MOODS` (ported from the device's face.lua), `mixFace` for mood transitions, `drawFace` for canvas.
+- `twin/scene.ts`: `twinScene`, the pure mapping from twin state to what the 3D twin shows (screen mode and lines, LED colour, tilt from `accel`, lift, PIR, light), mirroring the device's `ui.lua`. `DEVICE_AXES` mirrors face.lua's unchecked axis signs. Checked by `scripts/verify-twin-scene.ts`.
+- `twin/three-twin.ts`: `createTwinView`, the WebGL view (three.js, no React). Finds parts by the model's `role` extras, draws the 480 × 480 screen with `drawFace`, eases tilt and lift, runs only while visible, and frees everything on `dispose`.
 - `conversation.ts`: transcript normalization, spacing cleanup, timestamp normalization, visualizer state mapping.
 
 ## Validation and Tooling

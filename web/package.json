@@ -12,7 +12,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "verify:api": "node --import tsx scripts/verify-api-contracts.ts && node --import tsx scripts/verify-agent.ts",
+    "verify:api": "node --import tsx scripts/verify-api-contracts.ts && node --import tsx scripts/verify-agent.ts && node --import tsx scripts/verify-twin-scene.ts",
     "typecheck": "tsc --noEmit",
     "verify": "pnpm run doctor && pnpm run lint && pnpm run typecheck && pnpm run verify:api && pnpm run build"
   },
@@ -36,12 +36,14 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tailwind-merge": "^2.6.0",
-    "tailwindcss-animate": "^1.0.7"
+    "tailwindcss-animate": "^1.0.7",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.6",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.187.0",
     "eslint": "^9.39.4",
     "eslint-config-next": "^16.2.2",
     "postcss": "^8.5.1",

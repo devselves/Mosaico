@@ -8,6 +8,7 @@ import {
   TWIN_VERSION,
   type EnvironmentState,
   type Pose,
+  type ScreenState,
   type TwinState,
 } from '@/lib/twin/types';
 
@@ -57,7 +58,9 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
  * and a value of the wrong type is dropped rather than passed to the UI.
  * `online` is true unless the device says otherwise, since it just answered.
  */
-export function normalizeDeviceState(raw: unknown): Pick<TwinState, 'device' | 'face' | 'environment'> | null {
+export function normalizeDeviceState(
+  raw: unknown,
+): Pick<TwinState, 'device' | 'face' | 'environment' | 'screen'> | null {
   if (!isObj(raw)) return null;
   const d = isObj(raw.device) ? raw.device : {};
   const e = isObj(raw.environment) ? raw.environment : {};
@@ -73,7 +76,14 @@ export function normalizeDeviceState(raw: unknown): Pick<TwinState, 'device' | '
   if (isNum(e.heading)) environment.heading = e.heading;
   if (typeof e.surface === 'string' && e.surface) environment.surface = e.surface;
 
+  // What its own screen shows: the 3D twin mirrors it (contract section 1, `screen`).
+  const view: ScreenState['view'] | undefined = raw.view === 'face' || raw.view === 'radar' ? raw.view : undefined;
+  const showing = typeof raw.showing_result === 'boolean' ? raw.showing_result : undefined;
+  const screen: ScreenState | undefined =
+    view || showing !== undefined ? { view: view ?? 'face', showingResult: showing ?? false } : undefined;
+
   return {
+    ...(screen ? { screen } : {}),
     device: {
       online: typeof d.online === 'boolean' ? d.online : true,
       operator: typeof d.operator === 'string' && d.operator ? d.operator : null,

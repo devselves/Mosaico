@@ -20,6 +20,7 @@ The single picture of the device that every screen draws. TypeScript source of t
   "updatedAt": "2026-11-28T04:00:00.000Z",
   "device": { "online": true, "operator": null, "battery": 78 },
   "face": { "mood": "calm" },             // calm | busy | think | alert | focus
+  "screen": { "view": "face", "showingResult": false },  // device only: what its own screen shows
   "environment": {                        // device lane; every field may be missing
     "motion": { "detected": false },      // PIR
     "light": { "percent": 52 },           // LDR, 0-100
@@ -59,6 +60,7 @@ The single picture of the device that every screen draws. TypeScript source of t
 
 Rules:
 - **The environment and radar fields are owned by the device lane and will change.** The UI renders what is present and skips what is missing; a missing field is not an error.
+- **`screen` is present only when the device reports it** (its state's `view` and `showing_result`; the mock has none). The 3D twin shows a result only while `showingResult` is true, the 30 s the device itself shows it with the LEDs lit. The device doesn't report what that result says, so the twin fills it from the member's last scan only when that scan is recent enough to be the one shown, and otherwise shows that a result is up without a number.
 - **Radar `id` is a short label, never the raw Bluetooth address.** The angle is for drawing only: BLE gives no bearing.
 - **Radar drawing, the same everywhere** (panvim, device, web): `angle` in degrees, 0 at the top, clockwise; distance from the centre = clamp((−30 − rssi) / 70, 0.06, 1) of the outer radius (reapan's formula), so the −50, −70 and −90 dBm rings sit at 0.29, 0.57 and 0.86.
 - **A field the device cannot read is missing, not null.** The device's JSON encoder drops nil values, so `device.battery` (no battery reading in Lua) and any sensor that failed are absent. Treat missing as unknown (`typeof x === 'number'`), and normalise in the server proxy (#9).

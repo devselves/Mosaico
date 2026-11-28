@@ -114,6 +114,13 @@ export interface ActivityState {
   estimate: true;
 }
 
+/** What the device's own screen shows, from its state's `view` and `showing_result`. */
+export interface ScreenState {
+  view: 'face' | 'radar';
+  /** A scan result (kcal, name, LEDs in the verdict colour) is up, for 30 s after the verdict. */
+  showingResult: boolean;
+}
+
 export interface TwinState {
   version: typeof TWIN_VERSION;
   source: TwinSource;
@@ -125,6 +132,8 @@ export interface TwinState {
   verdict: Verdict | null;
   /** Present when the device reports it. */
   activity?: ActivityState;
+  /** Present only when the device reports it; the mock has none. */
+  screen?: ScreenState;
 }
 
 export const RADAR_RINGS: readonly number[] = [-50, -70, -90];

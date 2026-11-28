@@ -1468,6 +1468,7 @@ async function verifyScan() {
     new NextRequest(`http://localhost:3000${path}`, { method, headers: cookie ? { cookie } : {} });
 
   let reading: Record<string, unknown> = {};
+  let photoReading: Record<string, unknown> = { isFood: false };
   const seen: { url: string; init?: RequestInit }[] = [];
   const fake = (async (url: string, init?: RequestInit) => {
     seen.push({ url, init });
@@ -1476,6 +1477,7 @@ async function verifyScan() {
       return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), { headers: { 'content-type': 'image/jpeg' } });
     }
     if (url === 'http://proc.test/v1/image') return Response.json(reading);
+    if (url === 'http://proc.test/v1/food-photo') return Response.json(photoReading);
     if (url.startsWith('https://world.openfoodfacts.org/api/v2/product/9556001234567')) {
       return Response.json({ status: 1, product: { product_name: 'Malt drink', brands: 'Example', serving_size: '28 g', nutriments: { 'energy-kcal_serving': 120, 'energy-kcal_100g': 430 } } });
     }
@@ -1537,8 +1539,21 @@ async function verifyScan() {
     reading = { status: 'empty', barcodes: [], nutrition: { read: 'none' } };
     const none = (await getJson(await scan(req('/api/scan')))) as { verdict: { summary: string }; entry?: unknown };
     assert(!none.entry && /Couldn't read/.test(none.verdict.summary), 'nothing read should be said plainly, and not logged');
+    assert(!seen.some((s) => s.url.endsWith('/v1/food-photo')), 'a scan nobody asked for never sends the photo to be estimated');
+
+    // Unpackaged food, on a scan the person asked for: an estimate with its range, logged only when fairly sure.
+    const asked = () => new NextRequest('http://localhost:3000/api/scan', { method: 'POST', headers: { cookie: member, 'content-type': 'application/json' }, body: '{"photo":true}' });
+    photoReading = { isFood: true, dish: 'Chicken rice', kcalLow: 550, kcalHigh: 700, confidence: 'medium' };
+    const dish = (await getJson(await scan(asked()))) as { verdict: { summary: string; signals: string[]; food: { source: string; estimate: boolean; kcalLow: number } }; entry?: { kcal: number } };
+    assert(dish.entry?.kcal === 625 && dish.verdict.food.source === 'photo' && dish.verdict.food.estimate === true, 'a photo estimate is logged at the middle of its range, marked as an estimate');
+    assert(dish.verdict.summary === 'Chicken rice: about 550 to 700 kcal.' && dish.verdict.signals.includes('an estimate from the photo, not a label'), 'the range is shown, and that it is an estimate');
+    photoReading = { isFood: true, dish: 'Some kuih', kcalLow: 80, kcalHigh: 400, confidence: 'low' };
+    const unsure = (await getJson(await scan(asked()))) as { verdict: { signals: string[] }; entry?: unknown };
+    assert(!unsure.entry && unsure.verdict.signals.includes('not logged: the estimate is too unsure'), 'an unsure estimate is shown but not logged');
+    photoReading = { isFood: false };
+    assert(/Couldn't read/.test(((await getJson(await scan(asked()))) as { verdict: { summary: string } }).verdict.summary), 'a photo that is not food reads as nothing');
     const today = listEntries('Scanner', startOfKlDay(new Date('2026-11-28T04:00:00Z')));
-    assert(today.length === 2, `only the barcode and label readings should be in the log (got ${today.length})`);
+    assert(today.length === 3, `only the barcode, label and sure photo readings should be in the log (got ${today.length})`);
   } finally {
     closeFoodLog();
     rmSync(dir, { recursive: true, force: true });

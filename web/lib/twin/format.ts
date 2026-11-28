@@ -39,6 +39,7 @@ const FOOD_SOURCE: Record<FoodSource, string> = {
   openfoodfacts: 'Open Food Facts',
   label: 'Label',
   manual: 'Entered by hand',
+  photo: 'Photo estimate',
 };
 
 // Product data can be partial (Open Food Facts often lacks a serving size), so
@@ -46,7 +47,9 @@ const FOOD_SOURCE: Record<FoodSource, string> = {
 export function foodRows(food: FoodItem | null | undefined): Row[] {
   if (!food) return [];
   const rows: Row[] = [];
-  if (isNum(food.kcalPerServing)) {
+  if (isNum(food.kcalLow) && isNum(food.kcalHigh)) {
+    rows.push({ label: 'Estimate', value: `${Math.round(food.kcalLow)} to ${Math.round(food.kcalHigh)} kcal` });
+  } else if (isNum(food.kcalPerServing)) {
     const serving = typeof food.servingSize === 'string' && food.servingSize ? ` (${food.servingSize})` : '';
     rows.push({ label: 'Per serving', value: `${Math.round(food.kcalPerServing)} kcal${serving}` });
   }

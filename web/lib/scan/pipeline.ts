@@ -12,9 +12,15 @@ import type { FoodItem, Verdict, VerdictLevel } from '@/lib/twin/types';
 // processor on the Mac reads its barcode or nutrition label, the barcode is
 // looked up, the item goes in the member's food log, and the result is shown
 // on the device and the twin. Contract sections 4, 6 and 7.
+//
+// Food with no barcode and no label (a plate of rice) can be estimated from the
+// photo by Claude, but only when the person asked for this scan ({ photo: true }:
+// Scan now, or the voice agent). The automatic scan on aiming never does it: the
+// photo would leave the Mac, and a guess would be logged, without anyone asking.
 
 const CAPTURE_TIMEOUT_MS = 10_000;
 const PROCESSOR_TIMEOUT_MS = 20_000;
+const PHOTO_TIMEOUT_MS = 45_000;
 const VERDICT_TIMEOUT_MS = 2000;
 const BARCODE = /^\d{8,14}$/;
 // One device, possibly several command-centre tabs: a lift is seen by every
@@ -55,6 +61,26 @@ export function fromLabel(reading: ProcessorReading): FoodItem | null {
   };
 }
 
+type PhotoReading = { isFood?: unknown; dish?: unknown; kcalLow?: unknown; kcalHigh?: unknown; confidence?: unknown };
+
+/** A FoodItem from the processor's photo estimate (always an estimate, with its range), and how sure it is. */
+export function fromPhoto(reading: PhotoReading): { item: FoodItem; confident: boolean } | null {
+  if (reading.isFood !== true || typeof reading.dish !== 'string' || !reading.dish.trim()) return null;
+  if (!isNum(reading.kcalLow) || !isNum(reading.kcalHigh) || reading.kcalHigh < reading.kcalLow) return null;
+  return {
+    item: {
+      name: reading.dish.trim().slice(0, 120),
+      source: 'photo',
+      estimate: true,
+      kcalLow: Math.round(reading.kcalLow),
+      kcalHigh: Math.round(reading.kcalHigh),
+      kcalPerServing: Math.round((reading.kcalLow + reading.kcalHigh) / 2),
+      servingSize: 'as photographed',
+    },
+    confident: reading.confidence === 'medium' || reading.confidence === 'high',
+  };
+}
+
 /**
  * Impact on today's budget (contract section 1): the item's share of what was
  * left before it. Unknown without a budget or a kcal figure.
@@ -81,14 +107,17 @@ export function toVerdict(
     return { ...base, summary: "Couldn't read a barcode or a nutrition label.", signals: [`today so far: ${Math.round(todayKcal)} kcal`] };
   }
   const signals: string[] = [];
-  if (item.kcalPerServing !== undefined) signals.push(`${Math.round(item.kcalPerServing)} kcal per serving`);
+  const range = item.kcalLow !== undefined && item.kcalHigh !== undefined ? `${item.kcalLow} to ${item.kcalHigh} kcal` : null;
+  if (range) signals.push('an estimate from the photo, not a label');
+  else if (item.kcalPerServing !== undefined) signals.push(`${Math.round(item.kcalPerServing)} kcal per serving`);
   if (item.kcalPer100g !== undefined) signals.push(`${Math.round(item.kcalPer100g)} kcal per 100 g`);
   if (impact.share !== undefined) signals.push(`${Math.round(impact.share * 100)}% of today's remaining budget`);
   else if (impact.level === 'high' && remainingBefore !== null) signals.push("today's budget was already used");
   signals.push(`today so far: ${Math.round(todayKcal)} kcal`);
-  if (!logged) signals.push('not logged: no kcal per serving');
-  const amount =
-    item.kcalPerServing !== undefined
+  if (!logged) signals.push(range ? 'not logged: the estimate is too unsure' : 'not logged: no kcal per serving');
+  const amount = range
+    ? `about ${range}`
+    : item.kcalPerServing !== undefined
       ? `${Math.round(item.kcalPerServing)} kcal per serving`
       : item.kcalPer100g !== undefined
         ? `${Math.round(item.kcalPer100g)} kcal per 100 g`
@@ -105,8 +134,8 @@ export function createScanHandler({ fetchImpl = fetch, now = () => new Date() }:
   const json = (body: unknown, status = 200) =>
     NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 
-  /** Capture on the device, then read the image on the Mac's processor. */
-  async function captureAndRead(base: string, processor: string, token: string): Promise<ProcessorReading | string> {
+  /** Capture on the device, then read the image on the Mac's processor. The photo is kept for a food estimate. */
+  async function captureAndRead(base: string, processor: string, token: string): Promise<{ reading: ProcessorReading; jpeg: ArrayBuffer } | string> {
     const capture = await fetchImpl(`${base}/api/lua/twin/capture`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -120,15 +149,28 @@ export function createScanHandler({ fetchImpl = fetch, now = () => new Date() }:
       cache: 'no-store',
     });
     if (!image.ok) return "The device's photo couldn't be fetched.";
+    const jpeg = await image.arrayBuffer();
     const read = await fetchImpl(`${processor}/v1/image`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'image/jpeg' },
-      body: await image.arrayBuffer(),
+      body: jpeg,
       signal: AbortSignal.timeout(PROCESSOR_TIMEOUT_MS),
       cache: 'no-store',
     });
     if (!read.ok) return `The processor couldn't read the photo (${read.status}).`;
-    return (await read.json()) as ProcessorReading;
+    return { reading: (await read.json()) as ProcessorReading, jpeg };
+  }
+
+  /** Claude's estimate for unpackaged food (contract section 7). The photo leaves the Mac. */
+  async function estimateFromPhoto(jpeg: ArrayBuffer, processor: string, token: string) {
+    const res = await fetchImpl(`${processor}/v1/food-photo`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'image/jpeg' },
+      body: jpeg,
+      signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS),
+      cache: 'no-store',
+    });
+    return res.ok ? fromPhoto((await res.json()) as PhotoReading) : null;
   }
 
   return async function POST(request: Request) {
@@ -143,26 +185,32 @@ export function createScanHandler({ fetchImpl = fetch, now = () => new Date() }:
       return json({ error: "Scanning isn't set up: it needs DEVICE_BASE_URL, PROCESSOR_URL and PROCESSOR_TOKEN." }, 503);
     }
 
+    // { photo: true } only from a scan the person asked for.
+    const wanted = (await request.json().catch(() => null)) as { photo?: unknown } | null;
+    const photo = wanted?.photo === true;
+
     const t = now();
     if (t.getTime() < busyUntil) {
       return json({ error: 'A scan is already running. Try again in a moment.' }, 409);
     }
     busyUntil = Infinity;
     try {
-      return await runScan(session.name, t, mock, base, processor, token);
+      return await runScan(session.name, t, mock, photo, base, processor, token);
     } finally {
       busyUntil = now().getTime() + COOLDOWN_MS;
     }
   };
 
-  async function runScan(member: string, t: Date, mock: boolean, base: string | null, processor?: string, token?: string) {
+  async function runScan(member: string, t: Date, mock: boolean, photo: boolean, base: string | null, processor?: string, token?: string) {
     let item: FoodItem | null = null;
+    let confident = true;
     try {
       if (mock) {
         item = mockTwinState(t).verdict?.food ?? null;
       } else {
-        const reading = await captureAndRead(base as string, processor as string, token as string);
-        if (typeof reading === 'string') return json({ error: reading }, 502);
+        const captured = await captureAndRead(base as string, processor as string, token as string);
+        if (typeof captured === 'string') return json({ error: captured }, 502);
+        const { reading, jpeg } = captured;
         const code = (reading.barcodes ?? [])
           .map((b) => (typeof b.payload === 'string' ? b.payload.trim() : ''))
           .find((p) => BARCODE.test(p));
@@ -171,6 +219,10 @@ export function createScanHandler({ fetchImpl = fetch, now = () => new Date() }:
           if (found.kind === 'found') item = found.item;
         }
         item ??= fromLabel(reading);
+        if (!item && photo) {
+          const guess = await estimateFromPhoto(jpeg, processor as string, token as string).catch(() => null);
+          if (guess) ({ item, confident } = guess);
+        }
       }
     } catch (error) {
       console.error('Scan failed:', error instanceof Error ? error.message : error);
@@ -178,7 +230,7 @@ export function createScanHandler({ fetchImpl = fetch, now = () => new Date() }:
     }
 
     let entry: FoodLogEntry | undefined;
-    if (item?.kcalPerServing !== undefined) {
+    if (item?.kcalPerServing !== undefined && confident) {
       entry = addEntry(member, { at: t.toISOString(), food: item, servings: 1, kcal: item.kcalPerServing, source: 'device' });
     }
     const progress = buildProgress(member, 7, t, await activitiesFor(member));

@@ -18,7 +18,7 @@ export type FoodLogEntry = {
   source: 'device' | 'manual';
 };
 
-const SOURCES: readonly FoodSource[] = ['openfoodfacts', 'label', 'manual'];
+const SOURCES: readonly FoodSource[] = ['openfoodfacts', 'label', 'manual', 'photo'];
 const MAX_LIST = 500;
 
 const db = dataDb;
@@ -45,6 +45,8 @@ export function cleanFood(v: unknown): FoodItem | null {
     ...(num(f.kcalPerServing) !== undefined ? { kcalPerServing: num(f.kcalPerServing) } : {}),
     ...(num(f.kcalPer100g) !== undefined ? { kcalPer100g: num(f.kcalPer100g) } : {}),
     ...(text(f.servingSize, 40) ? { servingSize: text(f.servingSize, 40) } : {}),
+    ...(f.estimate === true ? { estimate: true } : {}),
+    ...(num(f.kcalLow) !== undefined && num(f.kcalHigh) !== undefined ? { kcalLow: num(f.kcalLow), kcalHigh: num(f.kcalHigh) } : {}),
   };
 }
 
@@ -62,7 +64,7 @@ export type NewEntryInput = { food?: unknown; servings?: unknown; kcal?: unknown
 /** Checks an entry from a request. Returns the entry fields or an error message. */
 export function parseEntry(input: NewEntryInput, now = new Date()): Omit<FoodLogEntry, 'id' | 'memberId'> | string {
   const food = cleanFood(input.food);
-  if (!food) return 'food needs a name and a source (openfoodfacts, label or manual).';
+  if (!food) return 'food needs a name and a source (openfoodfacts, label, manual or photo).';
   const servings = input.servings === undefined ? 1 : input.servings;
   if (!isNum(servings) || servings <= 0 || servings > 50) return 'servings must be a number above 0 (at most 50).';
   let kcal: number | undefined;

@@ -33,11 +33,17 @@ export function TwinPanel() {
   const [scanError, setScanError] = useState<string | null>(null);
 
   // Scan the product in front of the device: on a lift, or with Scan now (#32).
-  const scan = useCallback(async () => {
+  // Only Scan now asks for a photo estimate of unpackaged food: that sends the photo to Claude.
+  const scan = useCallback(async (photo = false) => {
     setScanning(true);
     setScanError(null);
     try {
-      const res = await fetch('/api/scan', { method: 'POST', cache: 'no-store' });
+      const res = await fetch('/api/scan', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ photo }),
+      });
       const body = (await res.json().catch(() => ({}))) as { verdict?: TwinState['verdict']; error?: string };
       if (!res.ok || !body.verdict) {
         setScanError(body.error ?? "The scan didn't finish. Try again.");
@@ -50,7 +56,8 @@ export function TwinPanel() {
       setScanning(false);
     }
   }, []);
-  useScanOnLift(scan);
+  const scanOnAim = useCallback(() => scan(false), [scan]);
+  useScanOnLift(scanOnAim);
 
   useEffect(() => {
     let stopped = false;
@@ -187,7 +194,7 @@ export function TwinPanel() {
             </h3>
             <button
               type="button"
-              onClick={scan}
+              onClick={() => void scan(true)}
               disabled={scanning}
               className="rounded border border-border px-2 py-0.5 text-xs hover:bg-muted disabled:opacity-60"
             >

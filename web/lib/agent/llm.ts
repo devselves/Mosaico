@@ -65,11 +65,15 @@ export function createAgentLlmHandler({ fetchImpl = fetch, scan, now = () => new
   async function lookThroughCamera(sessionId: string): Promise<string> {
     try {
       const res = await runScan(
-        new Request('http://localhost/api/scan', { method: 'POST', headers: { cookie: `${SESSION_COOKIE}=${sessionId}` } }),
+        new Request('http://localhost/api/scan', {
+          method: 'POST',
+          headers: { cookie: `${SESSION_COOKIE}=${sessionId}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ photo: true }), // they asked, so unpackaged food may be estimated from the photo
+        }),
       );
       const body = (await res.json()) as { verdict?: { summary?: string; signals?: string[]; food?: unknown }; entry?: unknown; error?: string };
       if (!res.ok || !body.verdict) return `The camera could not be used: ${body.error ?? 'unknown problem'}`;
-      if (!body.verdict.food) return 'The camera took a photo but no barcode or nutrition label could be read. Ask them to hold it closer and steady, barcode facing the camera.';
+      if (!body.verdict.food) return 'The camera took a photo but found no barcode, no nutrition label and no food it could recognise. Ask them to hold it closer and steady.';
       return `${body.verdict.summary} ${(body.verdict.signals ?? []).join('; ')}. ${body.entry ? 'It was added to their food log.' : 'It was not logged.'}`;
     } catch {
       return 'The camera could not be reached.';

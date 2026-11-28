@@ -71,7 +71,7 @@ export type VerdictKind = 'food' | 'environment';
 /** For food: the item's impact on today's kcal budget. */
 export type VerdictLevel = 'high' | 'medium' | 'low' | 'unknown';
 
-export type FoodSource = 'openfoodfacts' | 'label' | 'manual';
+export type FoodSource = 'openfoodfacts' | 'label' | 'manual' | 'photo';
 
 /** A product as read from Open Food Facts or its label. Never claims halal or healthy. */
 export interface FoodItem {
@@ -82,6 +82,11 @@ export interface FoodItem {
   kcalPer100g?: number;
   servingSize?: string;
   source: FoodSource;
+  /** True when the kcal figure is a guess (a photo, or a dish named aloud), not read from data or a label. */
+  estimate?: boolean;
+  /** The estimated range for everything in a photo; kcalPerServing is then its midpoint. */
+  kcalLow?: number;
+  kcalHigh?: number;
 }
 
 /** The result of the last scan. Reports what the data and the label say. */

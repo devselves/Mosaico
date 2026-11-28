@@ -896,7 +896,158 @@ async function verifySignInRaceAndGates() {
   }
 }
 
+async function verifyDeviceProxy() {
+  const { createDeviceHandlers, normalizeDeviceState, readDeviceTwin } = await import('../lib/device/client');
+
+  // Normalisation: missing stays missing, unknown mood is calm, wrong types are dropped.
+  const raw = {
+    device: { online: true },
+    face: { mood: 'focus' },
+    environment: {
+      motion: { detected: true },
+      light: { percent: 61, raw: 2480 },
+      pose: 'lifted',
+      accel: { x: 0.1, y: 0, z: 0.98 },
+      heading: 212,
+    },
+    events: [{ seq: 4, type: 'lifted', at: 123 }],
+    view: 'face',
+    uptime: 99,
+  };
+  const n = normalizeDeviceState(raw);
+  assert(n, 'a device state should normalise');
+  assert(n.device.battery === null && n.device.operator === null, 'missing battery and operator should be unknown');
+  assert(n.face.mood === 'focus', 'a known mood should pass through');
+  assert(
+    JSON.stringify(Object.keys(n.environment).sort()) === JSON.stringify(['accel', 'heading', 'light', 'motion', 'pose']),
+    'present environment fields should pass through',
+  );
+  assert(!('raw' in (n.environment.light ?? {})), 'only contract fields should reach the twin');
+  const odd = normalizeDeviceState({ face: { mood: 'constructor' }, environment: { heading: '90', pose: 'flying', light: {} } });
+  assert(odd?.face.mood === 'calm', 'an unknown mood should be calm');
+  assert(odd && Object.keys(odd.environment).length === 0, 'wrong types should be dropped');
+  assert(normalizeDeviceState('nope') === null && normalizeDeviceState(null) === null, 'a non-object is not a state');
+
+  const env = { base: process.env.DEVICE_BASE_URL, mock: process.env.MOSAICO_MOCK };
+  const restore = () => {
+    if (env.base === undefined) delete process.env.DEVICE_BASE_URL;
+    else process.env.DEVICE_BASE_URL = env.base;
+    if (env.mock === undefined) delete process.env.MOSAICO_MOCK;
+    else process.env.MOSAICO_MOCK = env.mock;
+  };
+
+  const seen: { url: string; init?: RequestInit }[] = [];
+  let mode: 'ok' | 'down' = 'ok';
+  const fakeDevice = (async (url: string, init?: RequestInit) => {
+    seen.push({ url, init });
+    if (mode === 'down') throw new DOMException('timed out', 'TimeoutError');
+    if (url.endsWith('/api/lua/twin/state') || url.includes('/api/lua/twin/state?')) return Response.json(raw);
+    if (url.endsWith('/files/captures/latest.jpg')) {
+      return new Response(new Uint8Array([0xff, 0xd8, 0xff]), { headers: { 'content-type': 'image/jpeg' } });
+    }
+    if (url.endsWith('/api/lua/twin/face')) return new Response(null, { status: 204 });
+    if (url.endsWith('/api/lua/twin/view')) return new Response('<script>x</script>', { headers: { 'content-type': 'text/html' } });
+    if (url.endsWith('/api/lua/twin/clear')) return Response.json({ ok: false, error: 'ui job not running' }, { status: 503 });
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+
+  const { GET, POST } = createDeviceHandlers(fakeDevice);
+  const ctx = (path: string) => ({ params: Promise.resolve({ path: path.split('/') }) });
+  const req = (path: string, init: ConstructorParameters<typeof NextRequest>[1] = {}, session = true) =>
+    new NextRequest(`http://localhost:3000/api/device/${path}`, session ? withSession(init) : init);
+
+  try {
+    process.env.DEVICE_BASE_URL = 'http://device.test/';
+    delete process.env.MOSAICO_MOCK;
+
+    // The twin from the device.
+    const twin = await readDeviceTwin(fakeDevice);
+    assert(twin?.source === 'device', 'with a device the twin source should be "device"');
+    assert(twin.face.mood === 'focus' && twin.environment.heading === 212, 'the twin should carry the device state');
+    assert(twin.radar.nodes.length === 0 && twin.verdict === null, 'radar and verdict should not mix in mock values');
+    const failing = (async () => Response.json({ ok: false }, { status: 503 })) as typeof fetch;
+    assert((await readDeviceTwin(failing)) === null, 'a device error should give no twin (the route then serves the mock)');
+    mode = 'down';
+    assert((await readDeviceTwin(fakeDevice)) === null, 'a device that does not answer should give no twin');
+    mode = 'ok';
+
+    // Gating and the allowlist.
+    assert((await GET(req('state', {}, false), ctx('state'))).status === 401, 'the proxy should need a session');
+    const before = seen.length;
+    assert((await GET(req('files/secret'), ctx('files/secret'))).status === 404, 'routes outside the contract should be 404');
+    assert((await GET(req('x'), ctx('../../admin'))).status === 404, 'path tricks should be 404');
+    assert((await GET(req('constructor'), ctx('constructor'))).status === 404, 'inherited keys should not be routes');
+    assert((await GET(req('face'), ctx('face'))).status === 405, 'the wrong method should be 405');
+    assert(seen.length === before, 'refused requests should never reach the device');
+
+    // Forwarding: only the JSON body, with no cookies or credentials.
+    const face = await POST(
+      req('face', { method: 'POST', body: '{ "mood" : "alert" }', headers: { authorization: 'Bearer leak' } }),
+      ctx('face'),
+    );
+    const sent = seen[seen.length - 1];
+    assert(face.status === 204 && sent.url === 'http://device.test/api/lua/twin/face', 'POST face should reach the device');
+    assert(sent.init?.body === '{"mood":"alert"}', 'the JSON body should be forwarded as compact JSON');
+    const sentHeaders = new Headers(sent.init?.headers);
+    assert(!sentHeaders.has('cookie') && !sentHeaders.has('authorization'), 'no cookie or credential should reach the device');
+
+    const state = await GET(req('state?since=3&x=1'), ctx('state'));
+    assert(state.status === 200 && seen[seen.length - 1].url.endsWith('/api/lua/twin/state?since=3'), 'state should pass only ?since');
+    await GET(req('state?since=../x'), ctx('state'));
+    assert(seen[seen.length - 1].url.endsWith('/api/lua/twin/state'), 'a non-numeric since should not be forwarded');
+    const html = await POST(req('view', { method: 'POST', body: '{"view":"radar"}' }), ctx('view'));
+    assert(
+      html.headers.get('content-type') === 'application/octet-stream' && html.headers.get('x-content-type-options') === 'nosniff',
+      'an unexpected content type from the device should never be served as HTML',
+    );
+    const busy = await POST(req('clear', { method: 'POST' }), ctx('clear'));
+    assert(busy.status === 503, 'the device error status should pass through');
+    assert((await POST(req('voice/clip-3.wav', { method: 'POST' }), ctx('voice/clip-3.wav'))).status === 405, 'clips are GET only');
+    const clip = await GET(req('voice/clip-12.wav'), ctx('voice/clip-12.wav'));
+    assert(clip.status === 200 && seen[seen.length - 1].url === 'http://device.test/files/voice/clip-12.wav', 'a voice clip should be fetched from /files/voice');
+    assert((await GET(req('x'), ctx('voice/clip-1.wav/../../x'))).status === 404, 'only exact clip names should pass');
+    assert((await GET(req('x'), ctx('voice/notes.txt'))).status === 404, 'other files under voice/ should be 404');
+    const say = await POST(req('say', { method: 'POST', body: '{"url":"http://mac.local:8080/r.mp3"}' }), ctx('say'));
+    assert(say.status === 200 && seen[seen.length - 1].url === 'http://device.test/api/lua/twin/say', 'say should reach the device');
+    const jpeg = await GET(req('capture/latest'), ctx('capture/latest'));
+    assert(
+      jpeg.headers.get('content-type') === 'image/jpeg' && (await jpeg.arrayBuffer()).byteLength === 3,
+      'the capture JPEG should come through as bytes',
+    );
+    assert((await POST(req('face', { method: 'POST', body: '{nope' }), ctx('face'))).status === 400, 'a non-JSON body should be 400');
+    assert(
+      (await POST(req('radar', { method: 'POST', body: JSON.stringify({ pad: 'x'.repeat(17_000) }) }), ctx('radar'))).status === 413,
+      'a body over 16 KB should be 413',
+    );
+    assert(
+      (await POST(req('radar', { method: 'POST', body: JSON.stringify({ pad: '\u00e9'.repeat(9_000) }) }), ctx('radar'))).status === 413,
+      'the 16 KB limit should count bytes, not characters',
+    );
+    mode = 'down';
+    assert((await GET(req('ping'), ctx('ping'))).status === 502, 'a device that does not answer should be 502');
+    mode = 'ok';
+
+    // Mock mode: no network at all.
+    process.env.MOSAICO_MOCK = '1';
+    const calls = seen.length;
+    const mockState = await getJson(await GET(req('state'), ctx('state')));
+    assert(isMockFace(mockState), 'mock state should answer mock device parts');
+    assert((await POST(req('face', { method: 'POST', body: '{"mood":"calm"}' }), ctx('face'))).status === 204, 'mock posts should be 204');
+    assert((await POST(req('capture', { method: 'POST' }), ctx('capture'))).status === 503, 'mock capture should be 503');
+    assert((await readDeviceTwin(fakeDevice)) === null, 'mock mode should not read the device');
+    assert(seen.length === calls, 'mock mode should never call the device');
+  } finally {
+    restore();
+  }
+}
+
+function isMockFace(body: Record<string, unknown>) {
+  const face = body.face as { mood?: string } | undefined;
+  return typeof face?.mood === 'string' && typeof body.device === 'object';
+}
+
 async function main() {
+  await verifyDeviceProxy();
   await verifySignInRaceAndGates();
   await verifySignIn();
   await verifyFaceMoods();

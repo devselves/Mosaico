@@ -79,7 +79,8 @@ This quickstart is the base of Mosaico, a diet and health companion (see `../pla
 
 - `lib/twin/types.ts`: the twin state shared with the ESP-Mosaico. Environment and radar fields are optional and owned by the device lane.
 - `lib/twin/mock.ts`: mock twin state, so the app runs without the device.
-- `app/api/twin/route.ts`: `GET /api/twin`, mock only for now.
+- `app/api/twin/route.ts`: `GET /api/twin`, from the device when `DEVICE_BASE_URL` is set and it answers within 2 s (`source: "device"`, empty radar, no verdict), else the mock.
+- `lib/device/client.ts` + `app/api/device/[...path]/route.ts`: members-only proxy to the device's Lua app. Only the contract's routes are allowed (section 4, plus `voice/clip-<n>.wav`). It forwards only the JSON body (16 KB cap), never cookies or credentials, and its timeouts are 2 s (10 s for capture and files). `normalizeDeviceState` drops wrong types and treats missing as unknown. With `MOSAICO_MOCK=1` or no `DEVICE_BASE_URL` it makes no network calls.
 - `lib/auth/session.ts` + `lib/auth/signin.ts` + `app/api/auth/*`: devself member sign-in. The whole app is behind it; call `requireSession(request)` first in every member route. Sign-in limits protect devself's shared lockout; see `docs/ai/L1/08_security.md`. Never log or return the member code.
 - `components/SignInCard.tsx`: what `app/page.tsx` shows without a session.
 - `lib/twin/format.ts`: `environmentRows`, which turns whatever environment fields are present into display rows and skips missing or partial ones.

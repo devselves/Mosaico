@@ -7,7 +7,8 @@ import { NextResponse } from 'next/server';
 export const SESSION_COOKIE = 'mosaico_session';
 const TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-export type Session = { name: string; code: string; expires: number };
+/** `team` is devself's own flag from /whoami when it sends one; undefined when it doesn't. */
+export type Session = { name: string; code: string; expires: number; team?: boolean };
 
 type Store = Map<string, Session>;
 const g = globalThis as typeof globalThis & { __mosaicoSessions?: Store };
@@ -18,10 +19,10 @@ const g = globalThis as typeof globalThis & { __mosaicoSessions?: Store };
 // before running more than one process.
 const store: Store = (g.__mosaicoSessions ??= new Map());
 
-export function createSession(name: string, code: string, now = Date.now()): string {
+export function createSession(name: string, code: string, now = Date.now(), team?: boolean): string {
   for (const [key, s] of store) if (s.expires <= now) store.delete(key);
   const id = randomBytes(32).toString('base64url');
-  store.set(id, { name, code, expires: now + TTL_MS });
+  store.set(id, { name, code, expires: now + TTL_MS, ...(typeof team === 'boolean' ? { team } : {}) });
   return id;
 }
 
@@ -64,26 +65,50 @@ export function requireSession(request: Request): Session | NextResponse {
   );
 }
 
-// Behind several proxies x-forwarded-proto is a list; the first is the client's.
-export const isHttps = (request: Request) =>
-  new URL(request.url).protocol === 'https:' ||
-  request.headers.get('x-forwarded-proto')?.split(',')[0].trim() === 'https';
+// From the deployment, not the request: request headers can be spoofed.
+export const secureCookies = () => process.env.NODE_ENV === 'production';
 
-export function setSessionCookie(response: NextResponse, request: Request, id: string) {
+const requestHost = (request: Request) => request.headers.get('host') ?? new URL(request.url).host;
+
+/**
+ * True when a browser says the request came from another site: a
+ * `Sec-Fetch-Site` other than same-origin (or none, for a typed URL), or an
+ * `Origin` whose host isn't this one. Sign-in and sign-out refuse these, so a
+ * page a member visits can't spend the shared devself budget or sign them out.
+ */
+export function isCrossSite(request: Request): boolean {
+  const site = request.headers.get('sec-fetch-site');
+  if (site && site !== 'same-origin' && site !== 'none') return true;
+  const origin = request.headers.get('origin');
+  if (!origin) return false;
+  try {
+    return new URL(origin).host !== requestHost(request);
+  } catch {
+    return true;
+  }
+}
+
+/** The request came to this machine's own loopback address (localhost, 127.0.0.1, ::1). */
+export function isLoopback(request: Request): boolean {
+  const host = requestHost(request).replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+export function setSessionCookie(response: NextResponse, id: string) {
   response.cookies.set(SESSION_COOKIE, id, {
     httpOnly: true,
     sameSite: 'strict',
-    secure: isHttps(request),
+    secure: secureCookies(),
     path: '/',
     maxAge: TTL_MS / 1000,
   });
 }
 
-export function clearSessionCookie(response: NextResponse, request: Request) {
+export function clearSessionCookie(response: NextResponse) {
   response.cookies.set(SESSION_COOKIE, '', {
     httpOnly: true,
     sameSite: 'strict',
-    secure: isHttps(request),
+    secure: secureCookies(),
     path: '/',
     maxAge: 0,
   });

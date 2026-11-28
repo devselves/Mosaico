@@ -50,14 +50,34 @@ SYSTEM = (
     "A kcal figure from a photo is an estimate: say 'about' and give the range. Give wellness guidance only, "
     "never a diagnosis."
 )
-LOOK = re.compile(r"\b(scan|what(?:'s| is) this|this (?:one|drink|food|can|bottle)|calorie|kcal|kalori|ini apa|apa ini|"
-                  r"berapa kalori|look at|see this|tengok)\b", re.I)
+LOOK = re.compile(r"\b(scan\w*|what(?:'s| is) (?:this|that|it)|(?:this|that) (?:one|drink|food|can|bottle|thing)|"
+                  r"calories?|kcal|kalori|is (?:this|that|it)\b|in (?:this|that|it)\b|ini apa|apa ini|"
+                  r"berapa kalori|look at|see (?:this|that)|tengok|can you see)\b", re.I)
 
 
 def call(method: str, url: str, body: bytes | None = None, headers: dict | None = None, timeout: float = 30):
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.status, resp.read()
+
+
+def fetch_file(path: str, tries: int = 4) -> bytes:
+    """A file from the device. Its file server cuts downloads short now and then (and another client, such
+    as the web app's bridge, may be reading the same clip), so check the length and retry."""
+    last: Exception | None = None
+    for attempt in range(tries):
+        try:
+            req = urllib.request.Request(DEVICE + "/files" + urllib.parse.quote(path))
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                want = int(resp.headers.get("Content-Length") or 0)
+                data = resp.read()
+            if data and (not want or len(data) == want):
+                return data
+            last = OSError(f"short read: {len(data)} of {want} bytes")
+        except Exception as err:  # http.client.IncompleteRead, timeouts, resets
+            last = err
+        time.sleep(0.8 * (attempt + 1))
+    raise OSError(f"could not fetch {path}: {last}")
 
 
 def processor(path: str, body: bytes, ctype: str, timeout: float = 120) -> dict:
@@ -90,7 +110,7 @@ def off_lookup(barcode: str) -> dict | None:
 def describe_view() -> dict:
     """What the device camera sees: a product (barcode), a label, a dish, or nothing readable."""
     call("POST", DEVICE + "/api/lua/twin/capture", b"{}", {"Content-Type": "application/json"}, timeout=20)
-    _, jpeg = call("GET", DEVICE + "/files/captures/latest.jpg", timeout=20)
+    jpeg = fetch_file("/captures/latest.jpg")
     read = processor("/v1/image", jpeg, "image/jpeg", 60)
     for b in read.get("barcodes") or []:
         product = off_lookup(str(b.get("payload") or ""))
@@ -132,9 +152,10 @@ def device_say(url: str) -> None:
          {"Content-Type": "application/json"}, timeout=10)
 
 
-def set_face(mood: str) -> None:
+def loader(label: str | None) -> None:
+    """Show (or clear, with None) the loader on the device, so a slow answer does not look like a hang."""
     try:
-        call("POST", DEVICE + "/api/lua/twin/face", json.dumps({"mood": mood}).encode(),
+        call("POST", DEVICE + "/api/lua/twin/wait", json.dumps({"on": label is not None, "label": label}).encode(),
              {"Content-Type": "application/json"}, timeout=5)
     except (urllib.error.URLError, OSError):
         pass
@@ -142,15 +163,19 @@ def set_face(mood: str) -> None:
 
 def handle_clip(path: str, folder: Path) -> None:
     started = time.monotonic()
-    set_face("think")
+    loader("Hearing you")
     try:
-        _, wav = call("GET", DEVICE + "/files" + urllib.parse.quote(path), timeout=20)
+        wav = fetch_file(path)
         transcript = (processor("/v1/audio", wav, "audio/wav").get("transcript") or "").strip()
         print(f"heard: {transcript!r}", flush=True)
         if len(transcript) < 2:
             reply = "Sorry, I did not catch that. Please speak close to me."
         else:
-            view = describe_view() if wants_look(transcript) else None
+            view = None
+            if wants_look(transcript):
+                loader("Looking")
+                view = describe_view()
+            loader("Thinking")
             if view is not None:
                 print(f"saw: {json.dumps(view, ensure_ascii=False)[:200]}", flush=True)
             reply = processor("/v1/ask", json.dumps({"system": SYSTEM, "prompt": build_prompt(transcript, view)}).encode(),
@@ -159,8 +184,7 @@ def handle_clip(path: str, folder: Path) -> None:
         device_say(f"{LAN}/{speak_file(reply, folder)}")
     except Exception as err:  # keep listening whatever one turn does
         print(f"turn failed: {type(err).__name__}: {err}", flush=True)
-    finally:
-        set_face("calm")
+        loader(None)
 
 
 def main() -> None:

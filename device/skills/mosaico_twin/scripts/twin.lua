@@ -164,6 +164,12 @@ app:post("/capture", function(req)
   return { json = info }
 end)
 
+-- Body { on: boolean, label? }: show or clear the loader while the Mac works on an answer.
+app:post("/wait", function(req)
+  local data = body_json(req) or {}
+  return sent_or_busy(send({ cmd = "wait", on = data.on == true, label = data.label }))
+end)
+
 -- Body { url, volume? }: the device fetches and plays the audio (MP3, AAC, WAV) from that URL.
 app:post("/say", function(req)
   local data = body_json(req)

@@ -135,10 +135,20 @@ local function handle(msg, now)
     pcall(mag.calibration_reset, mag)
     st.calibrating_until = now + math.max(5, math.min(60, tonumber(cmd.seconds) or 20)) * 1000
     calibration = "collecting"
+  elseif cmd.cmd == "wait" then
+    -- A loader while the Mac works: a label and a turning arc, cleared by on=false, by speech, or after 90 s.
+    if cmd.on == true then
+      st.wait_label = type(cmd.label) == "string" and cmd.label:sub(1, 24) or "Thinking"
+      st.wait_until = now + 90000
+    else
+      st.wait_label, st.wait_until = nil, 0
+    end
   elseif cmd.cmd == "listening" then
     st.listening = cmd.on == true
+    if st.listening then st.wait_label, st.wait_until = nil, 0 end
   elseif cmd.cmd == "speaking" then
     st.speaking = cmd.on == true
+    if st.speaking then st.wait_label, st.wait_until = nil, 0 end
   elseif cmd.cmd == "voice" and type(cmd.path) == "string" then
     push_event("voice", now, { path = cmd.path, duration_ms = cmd.duration_ms })
   elseif cmd.cmd == "voice_error" then
@@ -149,15 +159,61 @@ local function handle(msg, now)
   end
 end
 
+-- Simulated demo: with /nand/demo/on present, each tap plays the next scripted step from the device's own
+-- storage (speech, face, result), with no Mac, no network and no waiting. device/demo/script.json.
+local DEMO_DIR = "/nand/demo"
+local demo = { on = false, steps = {}, i = 0, pending = nil }
+local function demo_load()
+  demo.on = storage ~= nil and try(storage.exists, DEMO_DIR .. "/on") == true
+  if not demo.on then return end
+  local ok, script = pcall(json.decode, try(storage.read_file, DEMO_DIR .. "/script.json") or "")
+  demo.steps = (ok and type(script) == "table" and type(script.steps) == "table") and script.steps or {}
+  demo.on = #demo.steps > 0
+end
+local function demo_run(step, now)
+  if type(step.mood) == "string" and Face.MOODS[step.mood] then st.mood = step.mood end
+  if type(step.verdict) == "table" then
+    st.verdict, st.verdict_until = step.verdict, now + RESULT_MS
+    leds(LEVEL_RGB[step.verdict.level] or LEVEL_RGB.unknown)
+  end
+  st.wait_label, st.wait_until = nil, 0
+  if type(step.audio) == "string" then
+    thread.sync.queue_send(VOICE_Q, json.encode({ cmd = "say", url = DEMO_DIR .. "/" .. step.audio, volume = 90 }), 0)
+  end
+end
+local function demo_tap(now)
+  demo.i = demo.i % #demo.steps + 1
+  local step = demo.steps[demo.i]
+  push_event("demo", now, { step = demo.i })
+  if demo.i == 1 then st.verdict, st.verdict_until = nil, 0; leds(nil) end
+  if type(step.wait) == "string" then
+    st.wait_label, st.wait_until = step.wait, now + 90000
+    demo.pending = { at = now + (tonumber(step.wait_ms) or 600), step = step }
+  else
+    demo_run(step, now)
+  end
+end
+local function demo_tick(now)
+  if demo.pending and now >= demo.pending.at then
+    local step = demo.pending.step
+    demo.pending = nil
+    demo_run(step, now)
+  end
+end
+
 -- Tap to talk: a new touch on the screen asks the voice job to record a clip (#42).
 local function read_touch(now)
   if not touch_ok then return end
   local ok, snap = pcall(screen.touch, screen)
   if not ok or type(snap) ~= "table" then return end
   local down = type(snap.points) == "table" and #snap.points > 0
-  if down and not touching and not st.listening and not st.speaking then
-    thread.sync.queue_send(VOICE_Q, json.encode({ cmd = "record" }), 0)
-    push_event("tap", now)
+  if down and not touching then
+    if demo.on then
+      if not demo.pending then demo_tap(now) end   -- a tap during speech skips to the next step
+    elseif not st.listening and not st.speaking then
+      thread.sync.queue_send(VOICE_Q, json.encode({ cmd = "record" }), 0)
+      push_event("tap", now)
+    end
   end
   touching = down
 end
@@ -228,8 +284,13 @@ local function read_slow()
 end
 
 -- Drawing ----------------------------------------------------------------------
+local function waiting(now)
+  return st.wait_label ~= nil and now < (st.wait_until or 0)
+end
+
 local function current_mood(now)
   if st.listening then return "focus" end
+  if waiting(now) then return "think" end
   if st.speaking then return "busy" end
   if st.verdict and now < st.verdict_until then
     return LEVEL_MOOD[st.verdict.level] or st.mood
@@ -265,6 +326,17 @@ local function draw(now)
       if #name > 30 then name = name:sub(1, 29) .. "." end
       local nw = screen:measure_text(name, { font_size = 24 })
       screen:text(math.max(8, (W - nw) // 2), math.floor(H * 0.74), name, { font_size = 24, color = "#9fd8c4" })
+    elseif st.listening or st.speaking or waiting(now) then
+      -- Status line and, while waiting, a turning arc around the face.
+      local label = st.listening and "Listening..." or (st.speaking and "Speaking" or (st.wait_label .. "..."))
+      if waiting(now) and not st.listening and not st.speaking then
+        local a = (now / 4) % 360
+        for k = 0, 2 do
+          screen:arc(W // 2, cy, radius + 14 + k, math.floor(a), math.floor(a + 100), color(120, 213, 171))
+        end
+      end
+      local lw = screen:measure_text(label, { font_size = 28 })
+      screen:text(math.max(8, (W - lw) // 2), math.floor(H * 0.80), label, { font_size = 28, color = "#ffffff" })
     else
       local line = string.format("%s  tilt %d  light %s%%  %s", pose.state, math.floor((pose.tilt or 0) + 0.5),
         tostring(st.light or "-"), st.motion and "motion" or "")
@@ -295,7 +367,9 @@ local function publish(now)
     hw_errors = hw_errors,
     view = st.view,
     showing_result = st.verdict ~= nil,
-    voice = { listening = st.listening == true, speaking = st.speaking == true, error = st.voice_error },
+    demo = demo.on and { step = demo.i, steps = #demo.steps } or nil,
+    voice = { listening = st.listening == true, speaking = st.speaking == true, error = st.voice_error,
+              waiting = waiting(now) and st.wait_label or nil },
     uptime = system.uptime(),
   })
   local sent = thread.sync.queue_send(STATE_Q, out, 0)
@@ -307,6 +381,7 @@ end
 
 -- Run --------------------------------------------------------------------------
 leds(nil)
+demo_load()
 local tick = 0
 local period = delay.periodic(TICK_MS)
 local ok, err = xpcall(function()
@@ -319,12 +394,13 @@ local ok, err = xpcall(function()
     end
     read_imu(now)
     read_touch(now)
+    demo_tick(now)
     face:update((now - last_tick) / 1000, current_mood(now), Face.motion_from_pose(pose))
     last_tick = now
     if tick % 5 == 0 then read_slow() end
     if st.calibrating_until > 0 or tick % 5 == 2 then read_compass(now) end
     -- Power: redraw at 10 Hz while something happens, 4 Hz at rest (the 65 mAh battery drains fast).
-    local active = st.listening or st.speaking or (st.verdict ~= nil) or pose.state ~= "still"
+    local active = st.listening or st.speaking or waiting(now) or (st.verdict ~= nil) or pose.state ~= "still"
     if (active and tick % 2 == 0) or (not active and tick % 5 == 0) then draw(now) end
     if tick % 5 == 0 then publish(now) end
     tick = tick + 1

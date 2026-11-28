@@ -15,6 +15,7 @@ it is never stored in the repository.
     mosaico.py deploy                      upload device/skills/mosaico_twin
     mosaico.py boot-rule install|remove    add or remove the rule that starts the twin at boot
     mosaico.py restart                     restart the device (applies router rule changes)
+    mosaico.py demo on|off                 upload and switch on (or off) the tap-through simulated demo
     mosaico.py backup-files DIR            copy every file on the device's storage into DIR (keep it out of git)
 """
 
@@ -154,6 +155,32 @@ def cmd_backup_files(dest: str, root: str = "/") -> None:
     print(f"backed up {count} files, {total} bytes, to {out}")
 
 
+DEMO_DIR = Path(__file__).resolve().parent.parent / "demo"
+
+
+def cmd_demo(action: str) -> None:
+    """on: upload the scripted demo and switch it on; off: switch it off. Restart the device to apply."""
+    if action == "on":
+        cmd_mkdir("/demo")
+        for f in sorted(DEMO_DIR.glob("*")):
+            if f.suffix in (".json", ".mp3"):
+                cmd_put(str(f), f"/demo/{f.name}")
+        status, _, payload = request("POST", "/api/files/upload?path=/demo/on", b"1", "application/octet-stream")
+        ok_or_exit(status, payload, "demo on")
+        print("demo on; restart the device")
+    elif action == "off":
+        body = json.dumps({"path": "/demo/on"}).encode()
+        for method, path in (("DELETE", "/api/files?path=/demo/on"), ("POST", "/api/files/delete")):
+            status, _, payload = request(method, path, body if method == "POST" else None,
+                                         "application/json" if method == "POST" else None)
+            if status < 400:
+                print("demo off; restart the device")
+                return
+        sys.exit(f"could not remove /demo/on (HTTP {status}); delete it in the device's Files page")
+    else:
+        sys.exit("demo takes on or off")
+
+
 RULES_PATH = "/router_rules/router_rules.json"
 BOOT_RULE_ID = "mosaico_twin_boot"
 BOOT_RULE = {
@@ -219,6 +246,8 @@ def main(argv: list[str]) -> None:
         cmd_deploy()
     elif cmd == "backup-files":
         cmd_backup_files(args[0])
+    elif cmd == "demo":
+        cmd_demo(args[0] if args else "")
     elif cmd == "boot-rule":
         cmd_boot_rule(args[0] if args else "")
     elif cmd == "restart":

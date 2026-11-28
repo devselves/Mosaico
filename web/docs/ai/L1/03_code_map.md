@@ -29,6 +29,7 @@ types/               Shared TypeScript route/component contracts
 - `CommandCentrePanel.tsx`: titled panel frame (optional note, children); Diet, Activity and Orbit still use it empty.
 - `TwinPanel.tsx`: polls `GET /api/twin` every 2 s (no overlapping polls, stops on unmount), renders the twin state, keeps the last state with a stale notice when a poll fails.
 - `TwinRadar.tsx`: decorative SVG radar (the Nearby list is the text version); numbered like the list, owned nodes marked, new nodes flare (no motion under reduced motion).
+- `TwinFace.tsx`: canvas PandAI face; requestAnimationFrame only while easing or for moving moods (alert is drawn once); static under reduced motion; HiDPI-sharp.
 - `ConversationComponent.tsx`: RTC join, mic publish, toolkit init, transcript/metrics/issues state.
 - `QuickstartConversationLayout.tsx`: in-call framing and slots.
 - `QuickstartTranscriptPanel.tsx`: live transcript panel.
@@ -41,6 +42,7 @@ types/               Shared TypeScript route/component contracts
 - `agora.ts`: default constants (`DEFAULT_AGENT_UID`).
 - `twin/format.ts`: `environmentRows`, display rows for whichever twin environment fields are present.
 - `twin/radar.ts`: `radarFraction`/`radarPoint`, rssi to distance between evenly spaced rings; the angle is for drawing only.
+- `twin/face.ts`: `FACE_MOODS` (ported from the device's face.lua), `mixFace` for mood transitions, `drawFace` for canvas.
 - `conversation.ts`: transcript normalization, spacing cleanup, timestamp normalization, visualizer state mapping.
 
 ## Validation and Tooling

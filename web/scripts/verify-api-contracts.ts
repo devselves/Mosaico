@@ -573,7 +573,41 @@ async function verifyRadarPlacement() {
   assert(right.x > 0 && Math.abs(right.y) < 1e-9, 'angle 90 should draw to the right');
 }
 
+async function verifyFaceMoods() {
+  const { FACE_MOODS, faceParams, mixFace, resolveMood } = await import('../lib/twin/face');
+  const moods = ['calm', 'busy', 'think', 'alert', 'focus'] as const;
+  assert(
+    JSON.stringify(Object.keys(FACE_MOODS).sort()) === JSON.stringify([...moods].sort()),
+    'the face should define exactly the five contract moods',
+  );
+  // contracts.md section 2 colours; alert is the only red and the only still mood.
+  assert(FACE_MOODS.calm.rgb.join() === '79,168,139', 'calm should be #4fa88b');
+  assert(FACE_MOODS.alert.rgb.join() === '224,90,90', 'alert should be red (224, 90, 90)');
+  assert(
+    moods.every((m) => FACE_MOODS[m].still === (m === 'alert')),
+    'only alert should be still',
+  );
+  assert(FACE_MOODS.think.eyeSquash < 0.5, 'think should narrow the eyes to a slit');
+  assert(faceParams('nonsense') === FACE_MOODS.calm, 'an unknown mood should fall back to calm');
+  assert(faceParams(undefined) === FACE_MOODS.calm, 'a missing mood should fall back to calm');
+  assert(
+    faceParams('constructor') === FACE_MOODS.calm && resolveMood('toString') === 'calm',
+    'inherited object keys should not count as moods',
+  );
+  assert(resolveMood('alert') === 'alert', 'resolveMood should keep a known mood');
+
+  const half = mixFace(FACE_MOODS.calm, FACE_MOODS.alert, 0.5);
+  assert(Math.abs(half.rgb[0] - (79 + 224) / 2) < 1e-9, 'mixFace should blend the colour');
+  assert(Math.abs(half.girth - (0.95 + 0.84) / 2) < 1e-9, 'mixFace should blend the size');
+  assert(half.lobes === 5 && half.still, 'mixFace should take the target lobes and stillness');
+  assert(
+    JSON.stringify(mixFace(FACE_MOODS.calm, FACE_MOODS.busy, 2)) === JSON.stringify(FACE_MOODS.busy),
+    'mixFace should clamp past the end to the target',
+  );
+}
+
 async function main() {
+  await verifyFaceMoods();
   await verifyRadarPlacement();
   await verifyHealthRoute();
   await verifyTwinRouteAndEnvironmentRows();

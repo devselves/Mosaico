@@ -4,8 +4,10 @@ The interfaces between the two lanes of work, so each side can build against the
 
 | Lane | Owner | Builds |
 |---|---|---|
-| Environment awareness (device) | Irfan | the Lua job on the ESP-Mosaico, IMU, light, motion, compass, the radar feed, the face on the device |
-| Web app and system | Shananth | ScamSOS in `web/`: shell, sign-in, the twin panel, the team panel, the voice agent, the API routes |
+| Environment awareness and the Mac | Irfan | the Lua job on the ESP-Mosaico (posture, capture, light, motion, compass, face, radar, LEDs, battery), the local media processor, the Obsidian notes |
+| Web app and system | Shananth | the web app in `web/`: shell, sign-in, twin panel, food log, Open Food Facts, Strava, diet progression, orbit, suggestions, voice agent |
+
+The story (see [plan.md](../plan.md)): a shopper lifts a product at the shop, the device reads it and shows its kcal; at home the web app shows diet progression, Strava activity, the orbit of places, and suggestions.
 
 ## 1. Twin state
 
@@ -31,24 +33,33 @@ The single picture of the device that every screen draws. TypeScript source of t
     "scannedAt": "2026-11-28T04:00:00.000Z",
     "nodes": [
       { "id": "n1", "name": "My headphones", "rssi": -48, "angle": 30, "owned": true },
-      { "id": "n3", "name": "Unknown tag", "rssi": -71, "angle": 250, "isNew": true }
+      { "id": "n3", "rssi": -71, "angle": 250, "isNew": true }
     ]
   },
-  "verdict": {                            // null when nothing has been inspected
-    "kind": "scam",                       // scam | food | environment
-    "level": "high",                      // high | medium | low | unknown
-    "summary": "Message asks for an urgent bank transfer from an unknown sender.",
-    "signals": ["urgency", "payment request"],
+  "verdict": {                            // the last scan result; null before the first
+    "kind": "food",                       // food | environment (scam is retired)
+    "level": "medium",                    // impact on today's budget: high | medium | low | unknown
+    "summary": "Chocolate malt drink, 3-in-1: 120 kcal per sachet.",
+    "signals": ["120 kcal per serving", "sugar 15 g", "18% of today's remaining budget"],
     "capturedAt": "2026-11-28T04:00:00.000Z",
-    "imageUrl": "/api/device/capture/latest"   // optional, same origin
+    "imageUrl": "/api/device/capture/latest",   // optional, same origin
+    "food": {                             // present when kind is food
+      "barcode": "9556001234567",
+      "name": "Chocolate malt drink 3-in-1",
+      "brand": "Example",
+      "kcalPerServing": 120,
+      "kcalPer100g": 430,
+      "servingSize": "28 g",
+      "source": "openfoodfacts"           // openfoodfacts | label | manual
+    }
   }
 }
 ```
 
 Rules:
 - **The environment and radar fields are owned by the device lane and will change.** The UI renders what is present and skips what is missing; a missing field is not an error.
-- **Radar `id` is a short label, never the raw Bluetooth address.** The angle is for drawing only: BLE gives no bearing, so the UI must not suggest a direction.
-- **A verdict reports signals and evidence.** Never show "verified fake", "verified real" or "this is halal". Food mode shows what the label says and its certificate number.
+- **Radar `id` is a short label, never the raw Bluetooth address.** The angle is for drawing only: BLE gives no bearing.
+- **A food result reports what the product data and the label say.** Never "this is halal" or "this is healthy"; show the halal text or logo the label carries, and the numbers.
 
 ## 2. Face moods
 
@@ -56,54 +67,116 @@ From PandAI (`src/blob.rs`, in a private repo). Enough to draw the face without 
 
 | Mood | Means | Colour | Shape, relative to calm |
 |---|---|---|---|
-| calm | idle | `#4fa88b` (79, 168, 139) | round, very slight lobes |
-| busy | working | (110, 180, 120) | a little taller and thinner, small wobble |
+| calm | idle, or a low-impact item | `#4fa88b` (79, 168, 139) | round, very slight lobes |
+| busy | working (reading a product) | (110, 180, 120) | a little taller and thinner, small wobble |
 | think | taking a while | `#4fa88b` | six soft lobes, eyes narrowed to a slit (not smaller) |
-| alert | needs the person, or a high-risk verdict | (224, 90, 90) | smaller and spikier, five lobes, bigger eyes; the only mood that stops moving |
-| focus | looking at the person | (120, 213, 171) | slightly larger, four lobes, bigger eyes |
+| alert | needs the person, or a high-impact item | (224, 90, 90) | smaller and spikier, five lobes, bigger eyes; the only mood that stops moving |
+| focus | looking at the person, or a product just lifted | (120, 213, 171) | slightly larger, four lobes, bigger eyes |
 
-A green blob with two large white eyes and dark pupils (see [docs/images/10-pandai-face.jpg](images/10-pandai-face.jpg)). The web version can be a canvas drawing with these moods; it does not have to ray-march like the terminal one.
+A green blob with two large white eyes and dark pupils (see [docs/images/10-pandai-face.jpg](images/10-pandai-face.jpg)). The device version is drawn from circles in `device/skills/mosaico_twin/scripts/lib/face.lua`; the web version can be a canvas drawing with the same moods.
 
 ## 3. Web app API (`web/app/api`)
 
 | Route | Status | Contract |
 |---|---|---|
 | `GET /api/twin` | **built, mock only** | returns a `TwinState`; `Cache-Control: no-store` |
-| `GET /api/device/*` | ticket | server-side proxy to the device's Lua app (section 4); falls back to mock when `MOSAICO_MOCK=1` or `DEVICE_BASE_URL` is empty |
+| `GET /api/health` | **built** (#11) | 200 or 503 with which settings are present, never their values |
+| `GET /api/device/*` | ticket | server-side proxy to the device's Lua app (section 4); mock when `MOSAICO_MOCK=1` or `DEVICE_BASE_URL` is empty |
 | `POST /api/auth/signin`, `POST /api/auth/signout` | ticket | devself member code in, httpOnly session cookie out (section 5) |
 | `GET /api/team/projects`, `GET /api/team/events` | ticket | devself member API with the session's code |
-| `POST /api/chat/completions` | exists (quickstart) | OpenAI-compatible SSE; becomes Claude with tools; called by Agora's cloud, so it needs its own secret |
-| `GET /api/evidence/search` | ticket, blocked | SekerinShotto search; owner only; mock results when `MOSAICO_MOCK=1` |
+| `GET /api/food/barcode/<code>` | ticket | Open Food Facts lookup, cached (section 7) |
+| `GET/POST /api/food/log` | ticket | the member's food log (section 6) |
+| `GET /api/strava/*` | ticket | Strava link and activities for the member (section 8) |
+| `GET /api/orbit` | ticket | places, visits and their notes for the member (section 9) |
+| `POST /api/chat/completions` | exists (quickstart) | OpenAI-compatible SSE; becomes Claude; called by Agora's cloud, so it needs its own secret |
 
-Route style follows the quickstart ([web/docs/ai/L1/04_conventions.md](../web/docs/ai/L1/04_conventions.md)): validate early, `400` for bad input, `500` for internal failures, short user-facing errors.
+Route style follows the quickstart ([web/docs/ai/L1/04_conventions.md](../web/docs/ai/L1/04_conventions.md)): validate early, `400` for bad input, `500` for internal failures, short user-facing errors. Every member route returns `401` without a session and only ever the session member's own data.
 
 ## 4. Device Lua app (device lane builds it)
 
-One long-running Lua job on the ESP-Mosaico, using the firmware's `http_server` module with app id `twin`. The web app is the only caller, server-side, on the LAN. Paths are as served by the device:
+One long-running Lua job on the ESP-Mosaico, using the firmware's `http_server` module with app id `twin`. The web app is the only caller, server-side, on the shared network. Paths are as served by the device:
 
 | Route | Body | Returns |
 |---|---|---|
-| `GET /api/lua/twin/state` | | `{ device, face, environment }` parts of the twin state as the device sees them |
+| `GET /api/lua/twin/state` | | `{ device, face, environment }` as the device sees them, plus `events` since the last poll (for example `{ "type": "lifted", "at": ms }`) |
 | `POST /api/lua/twin/face` | `{ "mood": "alert" }` | `204`; the device face changes |
 | `POST /api/lua/twin/radar` | `{ "rings": [...], "nodes": [...] }` | `204`; the device redraws its radar |
 | `POST /api/lua/twin/verdict` | a `Verdict` | `204`; the device shows it (face, LEDs, vibration) |
 | `POST /api/lua/twin/capture` | `{}` | the camera frame bytes, with its content type |
 
-The device has no HTTP client, so it never calls the web app; the web app polls `state`. The device's own web UI has no login, so no secret, token or member code is ever sent to it.
+The device has no HTTP client, so it never calls the web app; the web app polls `state` and acts on its `events`. The device's own web UI has no login, so no secret, token or member code is ever sent to it.
 
 ## 5. Sign-in with devself-team
 
 - A person enters their devself member code once. The server checks it against `DEVSELF_URL` and keeps it server-side, behind an httpOnly, `SameSite=Strict` session cookie. The code is never in browser storage, a URL, logs, an Agora payload or the device.
-- devself locks an address out for 15 minutes after 8 wrong codes, and every ScamSOS sign-in comes from the same server address. ScamSOS limits sign-in attempts itself (per browser and in total) before it forwards a code, so one person guessing cannot lock everyone out.
+- devself locks an address out for 15 minutes after 8 wrong codes, and every sign-in comes from the same server address. The app limits sign-in attempts itself (per browser and in total) before it forwards a code, so one person guessing cannot lock everyone out.
 - A member who is not on the team gets `403` from devself's team routes. Show them their own space only.
-- SekerinShotto evidence is the owner's private vault: only the owner's session may reach it.
+- The member's id from devself keys everything they own: food log, Strava link, places.
 
-## 6. Environment variables (`web/.env.local`, never committed)
+## 6. Food log
+
+One entry per scanned or added item, per member, stored locally by the web app (not in the repository).
+
+```jsonc
+{
+  "id": "f_01",
+  "memberId": "…",                        // from devself
+  "at": "2026-11-28T10:12:00+08:00",
+  "food": { /* the Verdict.food shape in section 1 */ },
+  "servings": 1,
+  "kcal": 120,                            // servings × kcalPerServing, or from the label
+  "place": { "name": "Grocer, Jalan Example", "lat": 3.1, "lng": 101.6 },  // optional
+  "source": "device"                      // device | manual
+}
+```
+
+Daily totals (kcal in) come from summing entries per local day (Asia/Kuala_Lumpur).
+
+## 7. Food lookup and the local processor
+
+- **Open Food Facts:** `GET https://world.openfoodfacts.org/api/v2/product/<barcode>?fields=product_name,brands,nutriments,serving_size,labels_tags`. Read limit 100 requests per minute; a custom `User-Agent` naming the app is required. Cache by barcode. Only the barcode leaves the Mac.
+- **The local processor** (device lane builds it, in `server/`) runs on the Mac at `PROCESSOR_URL` (default `http://127.0.0.1:8787`), listens on localhost only, and requires `Authorization: Bearer <PROCESSOR_TOKEN>`. It is stateless: input goes to a private temporary folder and is deleted after; nothing is written to SekerinShotto or anywhere else; it makes no network calls.
+
+| Route | Body | Returns |
+|---|---|---|
+| `GET /v1/health` | | `{ ok, ocr, speech }` |
+| `POST /v1/image` | image bytes (`image/jpeg`, `image/png`) | `{ text, lines, barcodes: [{ type, payload }], urls, nutrition: { kcalPerServing?, kcalPer100g?, servingSize? }, elapsedMs }` |
+| `POST /v1/audio` | audio bytes | `{ transcript, segments: [{ t, text }], model, elapsedMs }` |
+
+When `PROCESSOR_URL` is empty or `MOSAICO_MOCK=1`, the web app uses fixed mock results.
+
+## 8. Strava
+
+- OAuth per member; access and refresh tokens are stored server-side only, keyed by the member id. Scopes: `read`, `activity:read`.
+- Used: activities (type, start, distance, `calories` when present, moving time) for kcal burned; the route polyline for the orbit.
+- Limits: a new Strava app connects 1 athlete, up to 10 after a self-upgrade in the Strava API settings; more needs Strava's approval. Rate limits apply per 15 minutes and per day: cache, and never fetch on every page load.
+- A member's routes are shown only to that member.
+
+## 9. Orbit
+
+The orbit is a heat map of the places a member keeps going to, built from food log places and Strava routes, where each frequent place carries its notes: what was bought there, when, and the kcal.
+
+```jsonc
+{
+  "places": [
+    { "id": "p1", "name": "Grocer, Jalan Example", "lat": 3.1, "lng": 101.6, "visits": 12,
+      "notes": [{ "title": "Chocolate malt drink 3-in-1", "count": 5, "kcal": 600 }] }
+  ],
+  "heat": [[3.1, 101.6, 0.8]],            // [lat, lng, weight]
+  "routes": ["<encoded polyline>"]
+}
+```
+
+The same notes are written by the device lane as linked Markdown into an Obsidian vault, for the Mac's owner only.
+
+## 10. Environment variables (`web/.env.local`, never committed)
 
 | Name | Needed for | Notes |
 |---|---|---|
 | `NEXT_PUBLIC_AGORA_APP_ID`, `NEXT_AGORA_APP_CERTIFICATE` | the voice agent | written by `agora project env write .env.local` |
-| `MOSAICO_MOCK` | everything else | `1` serves mock twin and evidence data |
-| `DEVICE_BASE_URL` | the device bridge | LAN address of the ESP-Mosaico |
+| `MOSAICO_MOCK` | everything else | `1` serves mock data for the device, processor, food and Strava |
+| `DEVICE_BASE_URL` | the device bridge | address of the ESP-Mosaico on the shared network |
 | `DEVSELF_URL` | sign-in, team panel | the devself-team Worker |
-| `ANTHROPIC_API_KEY` | the custom LLM route | server-side only |
+| `PROCESSOR_URL`, `PROCESSOR_TOKEN` | reading captures | the local processor on the Mac |
+| `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET` | Strava | from the team's Strava API application |
+| `ANTHROPIC_API_KEY` | the custom LLM route, suggestions | server-side only |

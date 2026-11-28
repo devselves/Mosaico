@@ -72,6 +72,17 @@ CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" node tools
 
 `SAMPLES_X=10` makes the hole test ten times denser. Use it before trusting a printable part.
 
+## The web twin uses this model
+
+The Twin panel in the web app draws this model, live, from `web/public/models/esp-mosaico.glb`. The parts it drives carry a `role` in `userData`, which glTF keeps as extras: `screen`, `led` (with `index`), `pir`, `lens`, `focus-ring`, and `mosaico` on the root, which also carries the dimensions. Names don't work for this, because GLTFLoader rewrites them.
+
+After changing a dimension or a part, write the GLB again so the twin keeps the same shape:
+
+```sh
+cd device/cad
+CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" node tools/export-glb.mjs
+```
+
 ## Frame
 
 All values are in millimetres:

@@ -341,6 +341,13 @@
       return clean(out.geometry);
     }
 
+    // Parts the web twin drives (web/lib/twin/three-twin.ts) carry a role in userData, which glTF keeps as
+    // extras. Names are not reliable for that: GLTFLoader rewrites them ("LED 0" becomes "LED_0").
+    function role(obj, r, extra = {}) {
+      Object.assign(obj.userData, { role: r }, extra);
+      return obj;
+    }
+
     function mesh(g, mat, name, solid = true) {
       const m = new THREE.Mesh(g, mat);
       m.name = name;
@@ -488,7 +495,7 @@
 
       const gl = prism(rrShape(p.glassW, p.glassW, p.glassR), T - FIX.glassT, FIX.glassT, 24);
       grp.add(mesh(gl, M.glass, 'cover glass'));
-      grp.add(decal(canvasTex(p.activeW, p.activeW, 14, drawScreen), p.activeW, p.activeW, 0, 0, T + 0.02, 0, false, true));
+      grp.add(role(decal(canvasTex(p.activeW, p.activeW, 14, drawScreen), p.activeW, p.activeW, 0, 0, T + 0.02, 0, false, true), 'screen'));
 
       for (const s of [-1, 1]) grp.add(mesh(prism(rrShape(FIX.btnW - 0.5, FIX.btnH - 0.5, 0.8), 0, 1.0), M.button,
         s > 0 ? 'POWER button' : 'BOOT button'));
@@ -524,9 +531,9 @@
       ring.holes.push(holePath(3.4, 0, 0));
       const ringG = prism(ring, T - 0.2, p.ringH + 0.2);
       ringG.translate(xc, 0, 0);
-      grp.add(mesh(ringG, M.orange, 'focus ring'));
+      grp.add(role(mesh(ringG, M.orange, 'focus ring'), 'focus-ring'));
       grp.add(mesh(cylZ(3.45, p.ringH + 0.4, xc, 0, T - 0.2), M.dark, 'lens barrel'));
-      grp.add(mesh(cylZ(1.6, 0.2, xc, 0, T + p.ringH + 0.2), M.lens, 'lens'));
+      grp.add(role(mesh(cylZ(1.6, 0.2, xc, 0, T + p.ringH + 0.2), M.lens, 'lens'), 'lens'));
       // Hinge knuckles on the outer edge (the module folds for rear-facing use).
       for (const [y0, y1] of [[-21.4, -13.8], [6.4, 14.8]]) {
         const k = new THREE.CylinderGeometry(1.6, 1.6, y1 - y0, 20);
@@ -565,17 +572,18 @@
       for (let i = 0; i < 10; i++) for (const z of [p.hdrZ, p.hdrZ + FIX.pitch])
         grp.add(mesh(box(7.4, 0.64, 0.64, p.coreW / 2 - 2.6, FIX.hdrY + (i - 4.5) * FIX.pitch, z), M.gold, 'board pin'));
       // Parts on top, positions from docs/images/01.
-      [-16.2, -5.6, 5.4, 16.7].forEach((v, i) => grp.add(mesh(box(2.0, 2.0, 0.7, X(4.1), v, zt + 0.35), M.ledW, 'LED ' + i)));
-      grp.add(mesh(box(2.2, 2.2, 0.8, X(16.6), -10.0, zt + 0.4), M.ledW, 'LED 5'));
-      grp.add(mesh(box(2.2, 2.2, 0.8, X(16.2), 11.1, zt + 0.4), M.ledW, 'LED 4'));
+      // The six WS2812 LEDs, one strip (GPIO 38): the device lights all of them in the verdict colour.
+      [-16.2, -5.6, 5.4, 16.7].forEach((v, i) => grp.add(role(mesh(box(2.0, 2.0, 0.7, X(4.1), v, zt + 0.35), M.ledW, 'LED ' + i), 'led', { index: i })));
+      grp.add(role(mesh(box(2.2, 2.2, 0.8, X(16.6), -10.0, zt + 0.4), M.ledW, 'LED 5'), 'led', { index: 5 }));
+      grp.add(role(mesh(box(2.2, 2.2, 0.8, X(16.2), 11.1, zt + 0.4), M.ledW, 'LED 4'), 'led', { index: 4 }));
       for (const [u, v] of [[25.5, -13.3], [23.2, -6.5], [25.3, 8.7], [23.2, 14.8]]) {
         grp.add(mesh(box(3.0, 3.0, 1.0, X(u), v, zt + 0.5), M.plastic, 'key'));
         grp.add(mesh(cylZ(0.8, 0.3, X(u), v, zt + 1.0, 16), M.metal, 'key cap'));
       }
       for (const v of [-10.3, 11.1]) grp.add(mesh(cylZ(2.1, 0.3, X(21.0), v, zt, 24), M.metal, 'touch electrode'));
       const pirBase = 2.0;
-      grp.add(mesh(cylZ(p.pirD / 2 - 0.3, pirBase, X(35.9), 0.9, zt), M.pir, 'PIR base'));
-      grp.add(mesh(dome(p.pirD / 2, p.pirH - pirBase, X(35.9), 0.9, zt + pirBase), M.pir, 'PIR dome'));
+      grp.add(role(mesh(cylZ(p.pirD / 2 - 0.3, pirBase, X(35.9), 0.9, zt), M.pir, 'PIR base'), 'pir'));
+      grp.add(role(mesh(dome(p.pirD / 2, p.pirH - pirBase, X(35.9), 0.9, zt + pirBase), M.pir, 'PIR dome'), 'pir'));
       grp.add(mesh(cylZ(2.1, 2.4, X(35.4), 16.9, zt, 24), M.clear, 'LDR'));
       grp.add(mesh(dome(2.1, 2.1, X(35.4), 16.9, zt + 2.4, 24), M.clear, 'LDR dome'));
       grp.add(mesh(box(3.0, 2.6, 2.2, X(p.boardW - 0.4), -17.6, zt + 1.1), M.clear, 'IR emitter'));
@@ -598,6 +606,8 @@
       disposeModel();
       const housing = ui('finish').value === 'white' ? M.housingWhite : M.housingBlack;
       model = new THREE.Group();
+      model.name = 'ESP-Mosaico';
+      role(model, 'mosaico', { units: 'mm', up: 'z', params: { ...P } });
       parts.core = buildCore(P, housing);
       parts.cam = buildCamera(P);
       parts.board = buildBoard(P);
@@ -673,9 +683,20 @@
       const data = new STLExporter().parse(g, { binary: true });
       download(new Blob([data], { type: 'model/stl' }), 'esp-mosaico-reference.stl');
     });
-    ui('glbBtn').addEventListener('click', () => {
-      new GLTFExporter().parse(model, r => download(new Blob([r], { type: 'model/gltf-binary' }), 'esp-mosaico.glb'),
-        err => console.error(err), { binary: true, onlyVisible: true });
+    // GLB of the assembled model (explode ignored), vertices welded to keep the file small.
+    // tools/export-glb.mjs writes it to web/public/models for the web twin.
+    function exportGLB() {
+      const was = [parts.cam.position.x, parts.board.position.x];
+      parts.cam.position.x = 0; parts.board.position.x = 0;
+      const copy = model.clone(true);
+      [parts.cam.position.x, parts.board.position.x] = was;
+      copy.traverse(o => { if (o.isMesh) o.geometry = BufferGeometryUtils.mergeVertices(o.geometry, 1e-4); });
+      const done = () => copy.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
+      return new Promise((ok, fail) => new GLTFExporter().parse(copy, r => { done(); ok(r); }, e => { done(); fail(e); },
+        { binary: true, onlyVisible: true }));
+    }
+    ui('glbBtn').addEventListener('click', async () => {
+      download(new Blob([await exportGLB()], { type: 'model/gltf-binary' }), 'esp-mosaico.glb');
     });
     for (const id of ['showCore', 'showCam', 'showBoard', 'explode']) ui(id).addEventListener('input', applyView);
     ui('finish').addEventListener('change', buildModel);
@@ -697,6 +718,11 @@
       setParam: (k, v) => { P[k] = v; buildModel(); },
       render: () => renderer.render(scene, camera),
       view: (pos, target) => { camera.position.set(...pos); controls.target.set(...target); controls.update(); },
+      exportGLB: async () => {
+        const b = new Uint8Array(await exportGLB());
+        let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+        return btoa(s);
+      },
     };
 
     (function animate() {

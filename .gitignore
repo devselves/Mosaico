@@ -1,2 +1,6 @@
 .env*
 
+
+# BMAD (local only)
+_bmad/
+_bmad-output/

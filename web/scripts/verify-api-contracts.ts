@@ -445,7 +445,35 @@ async function verifyStopConversationSuccess() {
   }
 }
 
+async function verifyHealthRoute() {
+  const { GET: health } = await import('../app/api/health/route');
+
+  const ok = health();
+  const okBody = await getJson(ok);
+  assert(ok.status === 200, 'GET /api/health should return 200 when configured');
+  assert(okBody.status === 'ok', 'GET /api/health should report ok');
+  assert(
+    !JSON.stringify(okBody).includes(process.env.NEXT_AGORA_APP_CERTIFICATE!),
+    'GET /api/health must never return the App Certificate',
+  );
+
+  const original = process.env.NEXT_AGORA_APP_CERTIFICATE;
+  delete process.env.NEXT_AGORA_APP_CERTIFICATE;
+  try {
+    const bad = health();
+    const badBody = await getJson(bad);
+    assert(bad.status === 503, 'GET /api/health should return 503 when misconfigured');
+    assert(
+      (badBody.checks as Record<string, boolean>).agoraAppCertificate === false,
+      'GET /api/health should flag the missing App Certificate',
+    );
+  } finally {
+    process.env.NEXT_AGORA_APP_CERTIFICATE = original;
+  }
+}
+
 async function main() {
+  await verifyHealthRoute();
   await verifyGenerateAgoraTokenRoute();
   await verifyGenerateAgoraTokenReplacesZeroUid();
   await verifyChatCompletionsMissingEnv();

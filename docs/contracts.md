@@ -174,7 +174,33 @@ The orbit is a heat map of the places a member keeps going to, built from food l
 
 The same notes are written by the device lane as linked Markdown into an Obsidian vault, for the Mac's owner only.
 
-## 10. Environment variables (`web/.env.local`, never committed)
+## 10. Claim check
+
+A checker on the Mac (device lane builds it, in `server/`) reads the owner's SekerinShotto notes and the app's suggestions, finds health and nutrition claims, and rates each against scientific evidence. It reports; it never edits, tags or deletes a note.
+
+```jsonc
+{
+  "checkedAt": "2026-11-28T06:00:00Z",
+  "items": [
+    {
+      "source": { "kind": "note", "id": "…" },      // note | suggestion
+      "claim": "Skipping breakfast slows your metabolism",
+      "rating": "contradicted",                       // supported | contradicted | mixed | insufficient
+      "reason": "Systematic reviews find no effect of breakfast on daily energy expenditure.",
+      "evidence": [
+        { "title": "…", "year": 2019, "pmid": "…", "doi": "…", "url": "https://europepmc.org/article/MED/…",
+          "type": "systematic-review" }
+      ]
+    }
+  ]
+}
+```
+
+- Evidence comes from Europe PMC searches (systematic reviews, meta-analyses, guidelines first). Every citation must be one the search returned; the checker drops any other, so a model cannot invent a source.
+- Wording in the UI: "research supports", "research disagrees", "mixed evidence", "not enough evidence". Never "fake", "false" or "misinformation" about a person's note.
+- Only claim text goes to Claude and only search terms go to Europe PMC. It runs when the owner asks, or on a schedule the owner turns on; the report is the owner's alone.
+
+## 11. Environment variables (`web/.env.local`, never committed)
 
 | Name | Needed for | Notes |
 |---|---|---|

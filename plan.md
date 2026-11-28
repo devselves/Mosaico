@@ -41,6 +41,7 @@ They meet at the twin state, the device Lua routes and the processor ([contracts
 | Food data | Open Food Facts (barcode lookup, kcal and nutrients) | kcal per product |
 | Activity and places | Strava API (activities, calories, GPS routes) | kcal burned, the routes in the orbit |
 | Knowledge notes | Obsidian Markdown, in the format SekerinShotto already writes | the orbit's notes, browsable in Obsidian |
+| Claim check | Claude reading claim text, Europe PMC for systematic reviews and guidelines | flags health claims in saved notes and in suggestions that research does not support |
 | Face | PandAI moods | the companion's face, device and web |
 | Radar | reapan (BLE scan on the Mac) | environment awareness: what is nearby |
 | Hardware | ESP-Mosaico (ESP32-S31), ESP-Claw firmware | capture, display, sensing |
@@ -75,6 +76,7 @@ Design choices:
 - **Images, audio and video are processed on the Mac** by the local processor, using SekerinShotto's extractor. Only a barcode number goes to Open Food Facts; only text and numbers go to Claude, and only when a suggestion is asked for.
 - **Each member's food log, Strava link and location data are theirs alone.** They are keyed by the devself member id and never shown to other members. Obsidian notes are written only for the Mac's owner.
 - **Suggestions are wellness guidance, not medical advice,** and say so.
+- **Health claims are checked against research, and the check only reports.** A claim checker rates claims in the owner's saved notes and in the app's suggestions (supported, contradicted, mixed, not enough evidence) with citations that the code verifies came from the search. It never edits or tags a note: SekerinShotto's own rule is that models never decide a note's labels.
 
 ## Phases
 
@@ -97,6 +99,7 @@ One phase per commit, with a review stop between phases. The issues hold the det
 - **Strava limits.** A new Strava app connects 1 athlete, up to 10 after a self-upgrade without review; more needs Strava's approval, which can take weeks. Strava reportedly moves its API to a new base URL on 2027-01-04. Fine for a team demo, not for a public launch.
 - **Food data gaps.** Open Food Facts is crowd-sourced and may lack Malaysian products; the fallback is reading the nutrition label (Tenaga/Energy kcal) by OCR. Halal: show what the label says, never certify.
 - **Health advice.** Suggestions must not diagnose or prescribe; they describe habits and offer ordinary options.
+- **Automated fact checking is unreliable.** A model can misread a study or cite one that does not exist. Citations are restricted by code to what the search returned, ratings are worded as the state of the evidence, never as "false", and SekerinShotto's rule that Claude reads notes only when asked means the checker runs on request or on an opt-in schedule, not silently in the background.
 - **Scope.** Five existing projects, Agora, Strava, Open Food Facts and new hardware, deadline unknown.
 - **The device web UI has no login.** Use only on a network we control.
 

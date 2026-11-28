@@ -164,6 +164,15 @@ app:post("/capture", function(req)
   return { json = info }
 end)
 
+-- Body { weight_kg?, height_cm? }: the person's size, for the step and kcal estimate; saved on the device.
+app:post("/profile", function(req)
+  local data = body_json(req)
+  if not data or (tonumber(data.weight_kg) == nil and tonumber(data.height_cm) == nil) then
+    return bad("expected weight_kg (20-300) and/or height_cm (80-250)")
+  end
+  return sent_or_busy(send({ cmd = "profile", weight_kg = tonumber(data.weight_kg), height_cm = tonumber(data.height_cm) }))
+end)
+
 -- Body { on: boolean, label? }: show or clear the loader while the Mac works on an answer.
 app:post("/wait", function(req)
   local data = body_json(req) or {}

@@ -11,6 +11,7 @@ local Pose = require("lib.pose")
 local Face = require("lib.face")
 local Radar = require("lib.radar")
 local Compass = require("lib.compass")
+local Steps = require("lib.steps")
 
 local CMD_Q, STATE_Q, VOICE_Q = "twin_cmd", "twin_state", "twin_voice"
 local TICK_MS = 50                 -- 20 Hz sensors, 10 Hz drawing
@@ -63,6 +64,29 @@ local calibration = "none"
 if mag and storage and try(storage.exists, CAL_FILE) then
   local ok, cal = pcall(json.decode, try(storage.read_file, CAL_FILE) or "")
   if ok and type(cal) == "table" and pcall(mag.calibration_set, mag, cal) then calibration = "loaded" end
+end
+
+-- Steps and active kcal for today, estimated from the accelerometer (lib/steps.lua). The profile (weight,
+-- height) and today's count live in /nand/mosaico so a restart does not lose the day.
+local PROFILE_FILE, STEPS_FILE = "/nand/mosaico/profile.json", "/nand/mosaico/steps.json"
+local function read_json(path)
+  if not storage or try(storage.exists, path) ~= true then return nil end
+  local ok, v = pcall(json.decode, try(storage.read_file, path) or "")
+  return (ok and type(v) == "table") and v or nil
+end
+local function today() return tostring(try(system.date) or ""):sub(1, 10) end
+local steps = Steps.new(read_json(PROFILE_FILE))
+local steps_day = today()
+do
+  local saved = read_json(STEPS_FILE)
+  if saved and saved.day == steps_day and tonumber(saved.count) then steps.count = math.floor(saved.count) end
+end
+local steps_saved = steps.count
+local function save_steps()
+  if not storage or steps.count == steps_saved then return end
+  pcall(storage.mkdir, "/nand/mosaico")
+  pcall(storage.write_file, STEPS_FILE, json.encode({ day = steps_day, count = steps.count }))
+  steps_saved = steps.count
 end
 
 local screen = display.open()
@@ -135,6 +159,14 @@ local function handle(msg, now)
     pcall(mag.calibration_reset, mag)
     st.calibrating_until = now + math.max(5, math.min(60, tonumber(cmd.seconds) or 20)) * 1000
     calibration = "collecting"
+  elseif cmd.cmd == "profile" then
+    local w, h = tonumber(cmd.weight_kg), tonumber(cmd.height_cm)
+    if w and w >= 20 and w <= 300 then steps.weight_kg = w end
+    if h and h >= 80 and h <= 250 then steps.height_cm = h end
+    if storage then
+      pcall(storage.mkdir, "/nand/mosaico")
+      pcall(storage.write_file, PROFILE_FILE, json.encode({ weight_kg = steps.weight_kg, height_cm = steps.height_cm }))
+    end
   elseif cmd.cmd == "wait" then
     -- A loader while the Mac works: a label and a turning arc, cleared by on=false, by speech, or after 90 s.
     if cmd.on == true then
@@ -228,6 +260,7 @@ local function read_imu(now)
   if not sample or not sample.accel then return end
   local ax, ay, az = sample.accel.x / G, sample.accel.y / G, sample.accel.z / G
   st.accel = { x = ax, y = ay, z = az }
+  steps:update(math.sqrt(ax * ax + ay * ay + az * az), now)
   local gx, gy, gz
   if sample.gyro then
     gx, gy, gz = sample.gyro.x / DPS, sample.gyro.y / DPS, sample.gyro.z / DPS
@@ -338,8 +371,8 @@ local function draw(now)
       local lw = screen:measure_text(label, { font_size = 28 })
       screen:text(math.max(8, (W - lw) // 2), math.floor(H * 0.80), label, { font_size = 28, color = "#ffffff" })
     else
-      local line = string.format("%s  tilt %d  light %s%%  %s", pose.state, math.floor((pose.tilt or 0) + 0.5),
-        tostring(st.light or "-"), st.motion and "motion" or "")
+      local line = string.format("%s  %d steps  ~%d kcal  light %s%%", pose.state, steps.count,
+        math.floor(steps:kcal() + 0.5), tostring(st.light or "-"))
       local lw = screen:measure_text(line, { font_size = 20 })
       screen:text(math.max(8, (W - lw) // 2), math.floor(H * 0.82), line, { font_size = 20, color = "#5f8f80" })
     end
@@ -363,6 +396,9 @@ local function publish(now)
       height = pose.last_h and math.floor(pose.last_h * 1000 + 0.5) / 1000 or nil,   -- m, last episode
     },
     compass = mag and { calibration = calibration } or nil,
+    activity = { steps = steps.count, distance_m = math.floor(steps:distance_m() + 0.5),
+                 kcal = math.floor(steps:kcal() * 10 + 0.5) / 10, walking = steps.walking, estimate = true,
+                 weight_kg = steps.weight_kg, height_cm = steps.height_cm, day = steps_day },
     events = st.events,
     hw_errors = hw_errors,
     view = st.view,
@@ -403,6 +439,11 @@ local ok, err = xpcall(function()
     local active = st.listening or st.speaking or waiting(now) or (st.verdict ~= nil) or pose.state ~= "still"
     if (active and tick % 2 == 0) or (not active and tick % 5 == 0) then draw(now) end
     if tick % 5 == 0 then publish(now) end
+    if tick % 1200 == 600 then                      -- once a minute
+      local d = today()
+      if d ~= steps_day and d ~= "" then steps.count, steps_day = 0, d end   -- a new day starts at zero
+      save_steps()
+    end
     tick = tick + 1
     period:wait()
   end

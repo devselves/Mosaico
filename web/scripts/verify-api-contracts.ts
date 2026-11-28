@@ -1046,7 +1046,105 @@ function isMockFace(body: Record<string, unknown>) {
   return typeof face?.mood === 'string' && typeof body.device === 'object';
 }
 
+async function verifyTeamRoutes() {
+  const { createTeamHandlers } = await import('../lib/team/devself');
+  const { createSession, SESSION_COOKIE: COOKIE, getSession } = await import('../lib/auth/session');
+
+  let answer: 'ok' | '401' | '403' | '429' | 'down' | '500' = 'ok';
+  const seen: { url: string; auth: string | null }[] = [];
+  const fakeDevself = (async (url: string, init?: RequestInit) => {
+    seen.push({ url, auth: new Headers(init?.headers).get('authorization') });
+    if (answer === 'down') throw new Error('network down');
+    if (answer !== 'ok') {
+      return Response.json({ error: 'x' }, { status: Number(answer), headers: answer === '429' ? { 'retry-after': '30' } : {} });
+    }
+    if (url.endsWith('/me')) {
+      return Response.json({
+        ok: true,
+        name: 'Alice',
+        projects: [
+          { id: 'p1', kind: 'hackathon', title: 'Mosaico', status: 'active', deadline: '2026-11-30', role: 'lead', repos: ['https://github.com/x/y'], progress: { done: 3 } },
+          { id: '', title: 'no id' },
+        ],
+      });
+    }
+    return Response.json({
+      ok: true,
+      configured: true,
+      reachable: true,
+      events: [
+        { date: '2026-11-27', title: 'Already over' },
+        { date: '2026-11-26', end: '2026-11-29', title: 'Still running' },
+        { date: '2026-12-05', what: 'Admin special', href: 'javascript:alert(1)' },
+        { date: '2026-11-29', title: 'Tomorrow', href: 'https://example.com/e' },
+        { date: 'soon', title: 'Bad date' },
+      ],
+    });
+  }) as typeof fetch;
+
+  const { projects, events } = createTeamHandlers({ fetchImpl: fakeDevself, now: () => new Date('2026-11-28T09:00:00Z') });
+  const sid = createSession('Alice', 'alice-code-123');
+  const signedIn = (path: string) =>
+    new NextRequest(`http://localhost:3000/api/team/${path}`, { headers: { cookie: `${COOKIE}=${sid}` } });
+  const env = { url: process.env.DEVSELF_URL, mock: process.env.MOSAICO_MOCK };
+  process.env.DEVSELF_URL = 'https://devself.test/';
+  delete process.env.MOSAICO_MOCK;
+
+  try {
+    assert((await projects(new NextRequest('http://localhost:3000/api/team/projects'))).status === 401, 'team routes should need a session');
+
+    const p = await projects(signedIn('projects'));
+    const pBody = await p.json();
+    assert(p.status === 200 && seen[0].url === 'https://devself.test/me', 'projects should come from devself /me');
+    assert(seen[0].auth === 'Bearer alice-code-123', "devself should be asked with the member's own code");
+    assert(pBody.projects.length === 1 && pBody.projects[0].title === 'Mosaico', 'only valid projects should pass');
+    assert(!('repos' in pBody.projects[0]) && !('progress' in pBody.projects[0]), 'only what the panel shows should pass');
+    assert(!JSON.stringify(pBody).includes('alice-code'), 'the code should never be returned');
+
+    const e = await events(signedIn('events'));
+    const titles = (await e.json()).events.map((x: { title: string }) => x.title);
+    assert(
+      JSON.stringify(titles) === JSON.stringify(['Still running', 'Tomorrow', 'Admin special']),
+      `events should be the coming ones, soonest first: got ${titles}`,
+    );
+
+    answer = '403';
+    const notTeam = await projects(signedIn('projects'));
+    assert(notTeam.status === 403 && /team members only/.test((await notTeam.json()).error), 'a devself 403 should say team members only');
+    answer = '429';
+    const busy = await events(signedIn('events'));
+    assert(busy.status === 429 && busy.headers.get('retry-after') === '30', 'a devself 429 should pass through');
+    answer = '500';
+    assert((await events(signedIn('events'))).status === 502, 'other devself errors should be 502');
+    answer = 'down';
+    assert((await events(signedIn('events'))).status === 502, 'devself being down should be 502');
+    answer = '401';
+    const revoked = await projects(signedIn('projects'));
+    assert(revoked.status === 401 && getSession(sid) === null, 'a code devself no longer accepts should end the session');
+
+    // Mock mode with no DEVSELF_URL: fixed data, no network. Neither set: 503.
+    const calls = seen.length;
+    const sid2 = createSession('Mock member', 'mock-member-code');
+    const mockReq = (path: string) =>
+      new NextRequest(`http://localhost:3000/api/team/${path}`, { headers: { cookie: `${COOKIE}=${sid2}` } });
+    delete process.env.DEVSELF_URL;
+    assert((await projects(mockReq('projects'))).status === 503, 'with no DEVSELF_URL and no mock mode it should be 503');
+    process.env.MOSAICO_MOCK = '1';
+    const mp = await (await projects(mockReq('projects'))).json();
+    const me = await (await events(mockReq('events'))).json();
+    assert(mp.projects.length > 0 && me.events.length > 0, 'mock mode should answer mock team data');
+    assert(me.events.every((x: { date: string }) => x.date > '2026-11-28'), 'mock events should be dated after today');
+    assert(seen.length === calls, 'mock mode should never call devself');
+  } finally {
+    if (env.url === undefined) delete process.env.DEVSELF_URL;
+    else process.env.DEVSELF_URL = env.url;
+    if (env.mock === undefined) delete process.env.MOSAICO_MOCK;
+    else process.env.MOSAICO_MOCK = env.mock;
+  }
+}
+
 async function main() {
+  await verifyTeamRoutes();
   await verifyDeviceProxy();
   await verifySignInRaceAndGates();
   await verifySignIn();

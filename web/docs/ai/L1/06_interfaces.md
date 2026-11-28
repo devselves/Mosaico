@@ -52,6 +52,14 @@ Responses:
 - Session: `200 { "name" }` or `401`.
 - `GET /api/twin`, `GET /api/generate-agora-token`, `POST /api/invite-agent` and `POST /api/stop-conversation` answer `401 { "error": "Sign in first." }` without a session.
 
+### `GET /api/team/projects`, `GET /api/team/events`
+
+Read from devself with the session's code (`/me`, `/events`).
+
+- Projects: `200 { "projects": [{ "id", "title", "status", "deadline", "role", "kind" }] }`.
+- Events: `200 { "events": [{ "date", "end", "time", "where", "title", "deadline", "href" }] }`, only those ending today or later, soonest first, at most 10.
+- `401` without a session, or when devself no longer accepts the code (the session is then ended); `403` for a member not on the team; `429` with `Retry-After` passed from devself; `502` when devself fails; `503` when `DEVSELF_URL` isn't set outside mock mode. With `MOSAICO_MOCK=1` and no `DEVSELF_URL` they give fixed mock data.
+
 ### `GET|POST /api/device/<route>`
 
 A members-only proxy to the device (docs/contracts.md section 4). `GET` `ping`, `state` (passes `?since=`), `capture/latest` (JPEG) and `voice/clip-<n>.wav`; `POST` `face`, `view`, `radar`, `verdict`, `clear`, `calibrate`, `capture` and `say` with a JSON body (16 KB max; an empty body is sent as `{}`). Only a numeric `?since=` is forwarded. Responses keep the device's status; their content type is passed only for JSON, JPEG and WAV or MP3 audio, else `application/octet-stream`, always with `nosniff`. A member can make the device play any URL with `say`, so the team is trusted with that.

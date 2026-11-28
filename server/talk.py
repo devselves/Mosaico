@@ -42,6 +42,7 @@ TOKEN = os.environ.get("PROCESSOR_TOKEN", "")
 VOICE = os.environ.get("MOSAICO_VOICE", "Samantha")
 OFF_AGENT = "mosaico-hackathon/0.1 (diet companion demo)"
 AIM_SECONDS = 4   # time to point the camera at the food after asking
+BEEP = "beep.mp3"
 
 SYSTEM = (
     "You are Mosaico, a small diet companion device with a face. You are speaking aloud through a tiny speaker, "
@@ -143,9 +144,18 @@ def speak_file(text: str, folder: Path) -> str:
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(aiff), "-ac", "1", "-ar", "16000", "-b:a", "48k", str(mp3)],
                    check=True, timeout=30)
     aiff.unlink(missing_ok=True)
-    for old in sorted(folder.glob("*.mp3"), key=lambda p: p.stat().st_mtime)[:-5]:
+    for old in sorted((f for f in folder.glob("*.mp3") if f.name != BEEP), key=lambda p: p.stat().st_mtime)[:-5]:
         old.unlink(missing_ok=True)
     return mp3.name
+
+
+def beep_file(folder: Path) -> str:
+    """A short two-tone beep in the served folder, made once: played just before the photo is taken."""
+    if not (folder / BEEP).exists():
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=1320:duration=0.12",
+                        "-f", "lavfi", "-i", "sine=frequency=1760:duration=0.2", "-filter_complex", "[0][1]concat=n=2:v=0:a=1",
+                        "-ac", "1", "-ar", "16000", "-b:a", "48k", str(folder / BEEP)], check=True, timeout=30)
+    return BEEP
 
 
 def device_say(url: str) -> None:
@@ -177,7 +187,12 @@ def handle_clip(path: str, folder: Path) -> None:
                 # They were just speaking into the device, so the camera (on the screen side) faces them,
                 # not the food: give them a moment to turn it before the photo.
                 loader("Turn me to it")
-                time.sleep(AIM_SECONDS)
+                time.sleep(AIM_SECONDS - 1)
+                try:                              # the screen faces away now, so the cue is a sound
+                    device_say(f"{LAN}/{beep_file(folder)}")
+                except Exception:
+                    pass
+                time.sleep(1)
                 loader("Looking")
                 view = describe_view()
             loader("Thinking")

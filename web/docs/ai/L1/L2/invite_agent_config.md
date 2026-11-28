@@ -10,10 +10,10 @@ All of the managed agent configuration is built in `app/api/invite-agent/route.t
 
 | Constant            | Default                                              | Purpose                                                   |
 | ------------------- | ---------------------------------------------------- | --------------------------------------------------------- |
-| `ADA_PROMPT`        | Long-form instructions for "Ada", an Agora assistant | The system prompt for the LLM.                            |
+| `AGENT_PROMPT`      | Short Mosaico diet and health persona                | The system prompt for the LLM.                            |
 | `GREETING`          | Friendly first line                                   | Spoken on session start.                                 |
 
-Agent behavior is configured in code: edit `GREETING` or `ADA_PROMPT` directly.
+Agent behavior is configured in code: edit `GREETING` or `AGENT_PROMPT` directly.
 
 ## The Agent Builder Chain
 
@@ -24,7 +24,7 @@ const client = new AgoraClient({ area: Area.US, appId, appCertificate });
 
 const agent = new Agent({
   name: `conversation-${Date.now()}-${randomHex}`,
-  instructions: ADA_PROMPT,
+  instructions: AGENT_PROMPT,
   greeting: GREETING,
   failureMessage: 'Please wait a moment.',
   maxHistory: 50,
@@ -85,7 +85,7 @@ const agentId = await session.start();
 
 ### Change the prompt
 
-Edit `ADA_PROMPT`. Keep it under the LLM's context window — `gpt-4o-mini` handles thousands of tokens but very long prompts amplify latency.
+Edit `AGENT_PROMPT`. Keep it under the LLM's context window — `gpt-4o-mini` handles thousands of tokens but very long prompts amplify latency.
 
 ### Change the greeting
 

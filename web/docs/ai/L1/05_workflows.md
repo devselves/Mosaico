@@ -19,7 +19,7 @@ Target file: `app/api/invite-agent/route.ts`.
 
 Typical edits:
 
-- System prompt (`ADA_PROMPT`).
+- System prompt (`AGENT_PROMPT`).
 - Greeting default (`GREETING`).
 - Shared agent UID (`DEFAULT_AGENT_UID` in `lib/agora.ts`).
 - VAD (`turnDetection.config.*`).

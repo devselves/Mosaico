@@ -61,8 +61,8 @@ The sections below (Start Here, Patterns, Anti-Patterns, etc.) remain the canoni
 - `app/api/stop-conversation/route.ts`: stops the agent session.
 - `app/api/health/route.ts`: config health check (`200` ok, `503` misconfigured); never returns env values.
 - `app/api/chat/completions/route.ts`: optional OpenAI-compatible SSE proxy for a custom LLM (not wired by default).
-- `components/LandingPage.tsx`: ScamSOS command-centre shell (header, voice area, Twin/Team/Cases panels), session bootstrap, RTM setup, provider wiring, and conversation lifecycle.
-- `components/CommandCentrePanel.tsx`: empty titled panel for Twin, Team and Cases.
+- `components/LandingPage.tsx`: Mosaico command-centre shell (header, voice area, Twin/Diet/Activity/Orbit panels), session bootstrap, RTM setup, provider wiring, and conversation lifecycle.
+- `components/CommandCentrePanel.tsx`: empty titled panel for the Twin, Diet, Activity and Orbit placeholders.
 - `components/ConversationComponent.tsx`: RTC join, mic publication, `AgoraVoiceAI` init, transcript state, and renewals.
 - `components/QuickstartConversationLayout.tsx`: in-call header, transcript rail, and controls dock.
 - `components/QuickstartPipelineMetrics.tsx`: per-stage latency chips from `AGENT_METRICS`.
@@ -73,9 +73,9 @@ The sections below (Start Here, Patterns, Anti-Patterns, etc.) remain the canoni
 - `env.local.example`: local environment template.
 - `scripts/verify-api-contracts.ts`: route contract verification.
 
-### ScamSOS additions
+### Mosaico additions
 
-This quickstart is the base of ScamSOS (see `../plan.md`). Its own contracts live in `../docs/contracts.md`; read it before touching the twin, the device bridge or sign-in.
+This quickstart is the base of Mosaico, a diet and health companion (see `../plan.md`). Its own contracts live in `../docs/contracts.md`; read it before touching the twin, the device bridge or sign-in.
 
 - `lib/twin/types.ts`: the twin state shared with the ESP-Mosaico. Environment and radar fields are optional and owned by the device lane.
 - `lib/twin/mock.ts`: mock twin state, so the app runs without the device.

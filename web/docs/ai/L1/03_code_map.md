@@ -25,8 +25,8 @@ types/               Shared TypeScript route/component contracts
 
 ## Client Ownership (`components`)
 
-- `LandingPage.tsx`: ScamSOS command-centre shell (header, voice area, Twin/Team/Cases panels), token/invite/RTM bootstrap, conversation mount/unmount.
-- `CommandCentrePanel.tsx`: empty titled panel used for Twin, Team and Cases until their tickets fill them.
+- `LandingPage.tsx`: Mosaico command-centre shell (header, voice area, Twin/Diet/Activity/Orbit panels), token/invite/RTM bootstrap, conversation mount/unmount.
+- `CommandCentrePanel.tsx`: empty titled panel used for Twin, Diet, Activity and Orbit until their tickets fill them.
 - `ConversationComponent.tsx`: RTC join, mic publish, toolkit init, transcript/metrics/issues state.
 - `QuickstartConversationLayout.tsx`: in-call framing and slots.
 - `QuickstartTranscriptPanel.tsx`: live transcript panel.

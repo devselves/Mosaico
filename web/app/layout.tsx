@@ -8,9 +8,9 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: 'ScamSOS',
+  title: 'Mosaico',
   description:
-    'ScamSOS command centre: the Mosaico device twin, the team, evidence cases and a voice agent for checking suspicious messages.',
+    'Mosaico command centre: the device twin, diet progression, activity, the orbit of places you go and a voice agent for food and health.',
   icons: {
     icon: [
       { url: '/favicon.ico' },

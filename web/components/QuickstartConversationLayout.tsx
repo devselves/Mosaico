@@ -26,7 +26,7 @@ export function QuickstartConversationLayout({
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex min-w-0 flex-col justify-center gap-1">
             <span className="truncate text-lg font-semibold leading-none tracking-[-0.025em] text-foreground">
-              ScamSOS voice agent
+              Mosaico voice agent
             </span>
             {pipelineMetrics}
           </div>

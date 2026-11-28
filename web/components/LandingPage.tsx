@@ -206,10 +206,10 @@ export default function LandingPage() {
     <div className="relative flex h-dvh min-h-screen flex-col overflow-hidden bg-background text-foreground">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4 md:px-6">
         <span className="text-lg font-semibold tracking-[-0.025em]">
-          ScamSOS
+          Mosaico
         </span>
         <span className="truncate text-sm text-muted-foreground">
-          Mosaico command centre
+          Diet and health command centre
         </span>
       </header>
 
@@ -274,12 +274,16 @@ export default function LandingPage() {
             note="The device's face, sensors, radar and last verdict will show here."
           />
           <CommandCentrePanel
-            title="Team"
-            note="Your devself projects and coming events will show here after sign-in."
+            title="Diet"
+            note="Your kilocalories in against kilocalories burned will show here."
           />
           <CommandCentrePanel
-            title="Cases"
-            note="Evidence cases filed from an inspection will show here."
+            title="Activity"
+            note="Your Strava activity will show here."
+          />
+          <CommandCentrePanel
+            title="Orbit"
+            note="The places you keep going to, and what you bought there, will show here."
           />
 
           {/* Attribution sits in the panel column so it never covers a panel. */}

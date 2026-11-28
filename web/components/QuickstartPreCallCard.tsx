@@ -23,11 +23,11 @@ export function QuickstartPreCallCard({
       }}
     >
       <h1 className="text-[28px] font-medium leading-[1.2] text-white">
-        Talk to ScamSOS
+        Talk to Mosaico
       </h1>
       <p className="mt-[14px] text-sm font-medium leading-6 text-muted-foreground">
-        Describe a suspicious message, call, link or letter, and ScamSOS points
-        out the warning signs.
+        Ask about a product you&apos;re looking at, its kilocalories, or your
+        eating habits.
       </p>
 
       <Button

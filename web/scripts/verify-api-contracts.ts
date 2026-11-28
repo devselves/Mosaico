@@ -380,12 +380,12 @@ async function verifyInviteAgentSuccess() {
     );
     const agent = capturedAgent as Agent | null;
     assert(
-      agent?.instructions?.includes('ScamSOS') && !agent.instructions.includes('Ada'),
-      'POST /api/invite-agent should start the agent with the ScamSOS prompt',
+      agent?.instructions?.includes('Mosaico') && !agent.instructions.includes('Ada'),
+      'POST /api/invite-agent should start the agent with the Mosaico prompt',
     );
     assert(
-      agent?.greeting?.includes('ScamSOS'),
-      'POST /api/invite-agent should start the agent with the ScamSOS greeting',
+      agent?.greeting?.includes('Mosaico'),
+      'POST /api/invite-agent should start the agent with the Mosaico greeting',
     );
   } finally {
     Agent.prototype.createSession = originalCreateSession;

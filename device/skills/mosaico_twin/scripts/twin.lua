@@ -162,6 +162,16 @@ app:post("/capture", function(req)
   return { json = info }
 end)
 
+-- Development only: start one of our own scripts in dev/ by name (letters, digits, underscore).
+app:post("/dev", function(req)
+  local data = body_json(req) or {}
+  local name = type(data.name) == "string" and data.name or ""
+  if not name:match("^[%w_]+$") then return bad("name must be letters, digits or underscore") end
+  local ok, info = thread.start(here .. "dev/" .. name .. ".lua", type(data.args) == "table" and data.args or {},
+    { name = "twin-dev", replace = true, timeout_ms = 120000 })
+  return { json = { ok = ok == true, info = tostring(info) } }
+end)
+
 app:post("/stop", function(_req)
   pcall(thread.stop, UI_JOB, 2000)
   return { json = { ok = true, stopped = UI_JOB } }

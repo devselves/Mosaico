@@ -108,8 +108,11 @@ One long-running Lua job on the ESP-Mosaico, using the firmware's `http_server` 
 | `POST /api/lua/twin/radar` | `{ "rings": [...], "nodes": [...] }` | `204`; nodes beyond about 2 KB of JSON are dropped |
 | `POST /api/lua/twin/verdict` | a `Verdict` | `204`; shown for 30 s (face, kcal, LEDs) |
 | `POST /api/lua/twin/clear` | `{}` | `204`; clears the shown result |
+| `POST /api/lua/twin/say` | `{ "url": "http://<mac>:<port>/....mp3", "volume"?: 0-100 }` | `204`; the device plays the audio from that URL (MP3, AAC or WAV; it fetches it itself, so the URL must be reachable on the shared network); the face shows `busy` while it plays |
 | `POST /api/lua/twin/calibrate` | `{ "seconds"?: 5-60 }` | `204`; turn the device slowly through every direction for that long (default 20 s); the result is saved on the device |
 | `POST /api/lua/twin/capture` | `{ "width"?: 320-1280 }` | `{ ok, path, bytes, width, height }`, about 4.4 s at the default 1280 wide, 2.6 s at 640; then fetch the JPEG with `GET /files/captures/latest.jpg` (the Lua HTTP server cuts binary bodies, the file API does not) |
+
+**Voice (push to talk):** pressing the left touch key records up to 6 s at 16 kHz mono and adds an event `{ type: "voice", path: "/voice/clip-<n>.wav" }`; fetch the clip with `GET /files/voice/clip-<n>.wav`. The web app publishes it into the live Agora call, records the agent's spoken reply, serves it on the shared network and sends it back with `POST /say`. Native Agora on the board is not possible (see [plan.md](../plan.md), design choices).
 
 **When to scan:** `lifted` fires within about 0.5 s of a pick-up (the gyroscope sees the rotation), but a tap on the device or the table gives `lifted` then `placed` within about 0.4 s. Capture on `moving`, or on a `lifted` that is not followed by `placed` within 700 ms. Measured on the board: a pick-up reads 36 to 260 °/s, rest 0.1 to 0.3 °/s.
 

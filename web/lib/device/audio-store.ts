@@ -11,6 +11,8 @@ export const AUDIO_ID = /^[A-Za-z0-9_-]{22}$/;
 type Item = { bytes: Uint8Array; expires: number };
 const g = globalThis as typeof globalThis & { __mosaicoAudio?: Map<string, Item> };
 // Shared by the upload and download routes, which Next may load separately.
+// ponytail: one process's memory (20 replies, 3 MB each at most); a second
+// instance wouldn't see them. Fine on the Mac; needs shared storage to scale out.
 const store = (g.__mosaicoAudio ??= new Map<string, Item>());
 
 function sweep(now: number) {

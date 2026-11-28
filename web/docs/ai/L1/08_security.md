@@ -18,6 +18,11 @@
 - Each attempt is counted as wrong while devself checks it, and the count is given back if devself accepts the code, so codes sent at the same moment can't get past the limits together.
 - Known limits: a member removed in devself stays signed in until their session ends (7 days) or the server restarts. The 7-in-total limit is shared, so one member's typos can make everyone wait up to 15 minutes; that is the price of never tripping devself's lockout. Sessions live in one process. `POST /api/invite-agent` and `POST /api/stop-conversation` check for a session, not which member owns the agent.
 
+## Device Reply Audio (no session)
+
+- `GET /api/device/audio/<id>.wav` is the one route a request without a session can read: the device fetches the agent's spoken reply from it and can't sign in. A 128-bit random id and a 5-minute expiry protect it. At most 20 replies are kept in memory, 3 MB each. Uploading (`POST /api/device/audio`) needs a session.
+- The device's own web UI has no login, so nothing sent to it carries a secret: only the reply's URL.
+
 ## Secret Handling Rules
 
 - Keep `NEXT_AGORA_APP_CERTIFICATE` server-side only.

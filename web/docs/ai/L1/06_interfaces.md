@@ -70,7 +70,7 @@ A members-only proxy to the device (docs/contracts.md section 4). `GET` `ping`, 
 
 ### `POST /api/device/audio`, `GET /api/device/audio/<id>.wav`
 
-- Upload (member only): body `audio/wav` (RIFF/WAVE, 3 MB max) → `200 { "id", "url", "sent" }`. When a device and `MOSAICO_LAN_URL` are set, the server sends the device `POST /say { url }` (`sent: true` if it accepted). `401` without a session; `415` for anything not WAV; `413` over 3 MB.
+- Upload (member only): body `audio/wav` (also `audio/x-wav` or `audio/wave`; RIFF/WAVE, 3 MB max) → `200 { "id", "url", "sent" }`. When a device and `MOSAICO_LAN_URL` are set, the server sends the device `POST /api/lua/twin/say { url }` (`sent: true` if it accepted). `401` without a session; `415` for anything not WAV; `413` over 3 MB.
 - Fetch: no session (the device can't sign in); the id is 128 random bits and expires after 5 minutes. `200 audio/wav`, otherwise `404`.
 
 ### `GET /api/twin`

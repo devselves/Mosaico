@@ -11,6 +11,9 @@ import { encodeWav, newVoiceEvents, type VoiceCursor } from '@/lib/device/voice'
 const POLL_MS = 1000;
 const WAIT_FOR_REPLY_MS = 15_000;
 const MAX_REPLY_MS = 30_000;
+// The agent can drop out of 'speaking' between sentences; only this much quiet ends the reply.
+const END_OF_REPLY_MS = 700;
+const PING_RETRY_MS = 5000;
 
 type Props = {
   client: IAgoraRTCClient;
@@ -87,7 +90,12 @@ export function useDeviceVoiceBridge({ client, active, agentAudio, agentState, m
       source.connect(node);
       node.connect(ctx.destination);
       try {
-        await waitFor(() => !speaking(), MAX_REPLY_MS);
+        let quietSince: number | null = null;
+        await waitFor(() => {
+          if (speaking()) quietSince = null;
+          else quietSince ??= Date.now();
+          return quietSince !== null && Date.now() - quietSince >= END_OF_REPLY_MS;
+        }, MAX_REPLY_MS);
       } finally {
         source.disconnect();
         node.disconnect();
@@ -100,11 +108,14 @@ export function useDeviceVoiceBridge({ client, active, agentAudio, agentState, m
       await playClip(path);
       const wav = await recordReply();
       if (!wav || stopped) return;
-      await fetch('/api/device/audio', {
+      const res = await fetch('/api/device/audio', {
         method: 'POST',
         headers: { 'content-type': 'audio/wav' },
         body: wav as BodyInit,
       });
+      if (!res.ok) throw new Error(`reply upload ${res.status}`);
+      const { sent } = (await res.json()) as { sent?: boolean };
+      if (!sent) console.warn('Device voice bridge: reply stored but not sent to the device (check MOSAICO_LAN_URL)');
     }
 
     async function drain() {
@@ -137,16 +148,24 @@ export function useDeviceVoiceBridge({ client, active, agentAudio, agentState, m
       }
     }
 
-    // Only bridge when a real device answers: mock mode reports `mock: true`.
-    void (async () => {
+    // Only bridge when a real device answers. Mock mode (or no device set up)
+    // reports `mock: true` and stops here; a device that is briefly unreachable
+    // is asked again, so it can join a call already running.
+    async function ping() {
       try {
-        const ping = await fetch('/api/device/ping', { cache: 'no-store' });
-        const body = ping.ok ? ((await ping.json()) as { mock?: boolean }) : { mock: true };
-        if (!stopped && !body.mock) void poll();
+        const res = await fetch('/api/device/ping', { cache: 'no-store' });
+        if (res.ok) {
+          const body = (await res.json()) as { mock?: boolean };
+          if (body.mock) return;
+          if (!stopped) void poll();
+          return;
+        }
       } catch {
-        // No device: nothing to bridge.
+        // Unreachable for now.
       }
-    })();
+      if (!stopped) timer = setTimeout(ping, PING_RETRY_MS);
+    }
+    void ping();
 
     return () => {
       stopped = true;

@@ -40,6 +40,14 @@ CREATE TABLE IF NOT EXISTS strava_links (
 CREATE TABLE IF NOT EXISTS member_settings (
   member TEXT PRIMARY KEY,
   daily_kcal INTEGER
+);
+CREATE TABLE IF NOT EXISTS device_activity (
+  member TEXT NOT NULL,
+  day TEXT NOT NULL,
+  steps INTEGER NOT NULL,
+  kcal REAL NOT NULL,
+  distance_m INTEGER NOT NULL,
+  PRIMARY KEY (member, day)
 );`;
 
 function open(path: string): Db {

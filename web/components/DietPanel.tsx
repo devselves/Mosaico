@@ -35,6 +35,15 @@ export function DietPanel() {
     void load(days);
   }, [days, load]);
 
+  // Scans, voice requests and steps change the numbers without this panel doing anything.
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === 'visible' && document.activeElement?.tagName !== 'INPUT') void load(days);
+    };
+    const timer = setInterval(refresh, 10_000);
+    return () => clearInterval(timer);
+  }, [days, load]);
+
   const saveBudget = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -95,8 +104,10 @@ export function DietPanel() {
                 Eaten {today.eaten} · burned {today.burned}
                 {data.budget !== null && ` · budget ${data.budget}`} (left = budget − eaten + burned)
               </p>
-              {data.strava === 'unlinked' && (
-                <p className="text-xs text-muted-foreground">Link Strava in Activity to count kcal burned.</p>
+              {today.device && (
+                <p className="text-xs text-muted-foreground">
+                  Burned includes about {Math.round(today.device.kcal)} kcal from {today.device.steps} steps counted by the device (an estimate).
+                </p>
               )}
             </div>
 

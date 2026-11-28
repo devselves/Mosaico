@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireSession } from '@/lib/auth/session';
+import { normalizeActivity } from '@/lib/device/activity';
 import { resolveMood } from '@/lib/twin/face';
 import { mockTwinState } from '@/lib/twin/mock';
 import {
@@ -93,8 +94,10 @@ export async function readDeviceTwin(fetchImpl: typeof fetch = fetch, now = () =
       cache: 'no-store',
     });
     if (!res.ok) return null;
-    const parts = normalizeDeviceState(await res.json());
+    const raw = (await res.json()) as { activity?: unknown } | null;
+    const parts = normalizeDeviceState(raw);
     if (!parts) return null;
+    const activity = normalizeActivity(raw?.activity);
     return {
       version: TWIN_VERSION,
       source: 'device',
@@ -103,6 +106,7 @@ export async function readDeviceTwin(fetchImpl: typeof fetch = fetch, now = () =
       // The radar (#17) and the scan result (#32) don't come from the device; never mix in mock values.
       radar: { rings: RADAR_RINGS, nodes: [], scannedAt: null },
       verdict: null,
+      ...(activity ? { activity } : {}),
     };
   } catch {
     return null;

@@ -1817,7 +1817,20 @@ async function verifyDietProgress() {
 
     // Burned comes only from linked Strava; the shape holds without it.
     const p = buildProgress('Carol', 7, new Date(), { kind: 'unlinked' });
-    assert(p.strava === 'unlinked' && p.days.every((d) => d.burned === 0), 'without Strava nothing is burned');
+    assert(p.strava === 'unlinked' && p.days.every((d) => d.burned === 0) && p.today.device === null, 'without Strava or device steps nothing is burned');
+
+    // Steps the device counted: the day's highest total, per member, counted once however often it is read.
+    const { normalizeActivity, saveDeviceActivity } = await import('../lib/device/activity');
+    const day = klDay(new Date());
+    const counted = normalizeActivity({ steps: 1200, kcal: 25.4, distance_m: 846, day, walking: true, estimate: true, weight_kg: 55 });
+    assert(counted !== null && counted.distanceM === 846 && counted.walking, 'device activity is read into the twin shape');
+    assert(normalizeActivity({ steps: 'many', kcal: 1, day }) === null && normalizeActivity({ steps: 1, kcal: 1, day: 'today' }) === null, 'malformed activity is dropped');
+    saveDeviceActivity('Carol', counted);
+    saveDeviceActivity('Carol', counted);
+    saveDeviceActivity('Carol', { ...counted, steps: 900, kcal: 19 }); // the device restarted and lost a few steps
+    const walked = buildProgress('Carol', 7, new Date(), { kind: 'unlinked' });
+    assert(walked.today.device?.steps === 1200 && walked.today.burned === 25, 'device steps count once as burned kcal');
+    assert(buildProgress('Dave', 7, new Date(), { kind: 'unlinked' }).today.device === null, "one member's steps are theirs alone");
     assert(listEntries('Carol', new Date(Date.now() - 8 * 86_400_000)).length > 0, 'the mock log should have entries');
     assert((await put('{"dailyKcal": null}')).status === 200 && ((await getJson(await get('?days=7'))) as unknown as P).budget === null, 'the budget can be cleared');
   } finally {

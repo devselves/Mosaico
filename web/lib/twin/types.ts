@@ -97,6 +97,18 @@ export interface Verdict {
   food?: FoodItem;
 }
 
+/** Steps and active kcal the device counted today from its motion sensor. Always an estimate. */
+export interface ActivityState {
+  steps: number;
+  /** Active kcal above resting, from steps, height and weight. */
+  kcal: number;
+  distanceM: number;
+  /** The device's day, YYYY-MM-DD. */
+  day: string;
+  walking: boolean;
+  estimate: true;
+}
+
 export interface TwinState {
   version: typeof TWIN_VERSION;
   source: TwinSource;
@@ -106,6 +118,8 @@ export interface TwinState {
   environment: EnvironmentState;
   radar: RadarState;
   verdict: Verdict | null;
+  /** Present when the device reports it. */
+  activity?: ActivityState;
 }
 
 export const RADAR_RINGS: readonly number[] = [-50, -70, -90];

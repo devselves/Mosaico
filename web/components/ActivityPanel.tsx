@@ -1,18 +1,41 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import type { Progress } from '@/lib/diet/progress';
 import type { Activity } from '@/lib/strava/activities';
 import { CommandCentrePanel } from './CommandCentrePanel';
 
 type Status = { configured: boolean; connected: boolean; athleteId?: string; linkedAt?: string };
 
-// Strava for kcal burned and routes (#27, #28). Tokens never reach the
-// browser: it only learns whether a link exists.
+// Kcal burned: the steps the device counts from its motion sensor, and Strava
+// for workouts and routes (#27, #28). Strava tokens never reach the browser:
+// it only learns whether a link exists.
 export function ActivityPanel() {
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [activities, setActivities] = useState<{ list: Activity[]; fetchedAt: string } | null>(null);
+  const [device, setDevice] = useState<Progress['today']['device']>(null);
+
+  // The device's count is saved by the twin's own polling; this only reads the saved total.
+  useEffect(() => {
+    let stop = false;
+    const read = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const res = await fetch('/api/diet?days=7', { cache: 'no-store' });
+        if (res.ok && !stop) setDevice(((await res.json()) as Progress).today.device);
+      } catch {
+        // keep the last figure
+      }
+    };
+    void read();
+    const timer = setInterval(read, 10_000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -57,6 +80,19 @@ export function ActivityPanel() {
   return (
     <CommandCentrePanel title="Activity">
       <div className="flex flex-col gap-2 text-sm">
+        {device ? (
+          <div>
+            <p>
+              <span className="text-lg font-semibold tabular-nums">{device.steps.toLocaleString()}</span>
+              <span className="text-muted-foreground"> steps today</span>
+            </p>
+            <p className="text-xs text-muted-foreground">
+              About {Math.round(device.kcal)} kcal burned · {(device.distanceM / 1000).toFixed(2)} km · counted by the device, an estimate
+            </p>
+          </div>
+        ) : (
+          <p className="text-muted-foreground">Carry the Mosaico and it counts your steps.</p>
+        )}
         {!status && !error && <p className="text-muted-foreground">Checking Strava…</p>}
         {error && (
           <p role="status" className="text-destructive">
@@ -64,11 +100,11 @@ export function ActivityPanel() {
           </p>
         )}
         {status && !status.configured && (
-          <p className="text-muted-foreground">Strava isn&apos;t set up on this server yet.</p>
+          <p className="text-xs text-muted-foreground">Strava isn&apos;t set up on this server yet.</p>
         )}
         {status?.configured && !status.connected && (
           <>
-            <p className="text-muted-foreground">Link Strava to count the kilocalories you burn.</p>
+            <p className="text-muted-foreground">Link Strava to add your workouts and routes.</p>
             <a
               href="/api/strava/connect"
               className="w-fit rounded-md border border-border px-3 py-1 text-xs font-medium hover:bg-muted"

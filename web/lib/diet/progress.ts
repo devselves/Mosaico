@@ -1,9 +1,10 @@
 import { dataDb } from '@/lib/data/db';
+import { deviceActivityByDay, type DeviceDay } from '@/lib/device/activity';
 import { listEntries, type FoodLogEntry } from '@/lib/food/log';
 import type { ActivitiesResult } from '@/lib/strava/activities';
 
-// Diet progression (#29): kcal eaten (food log) against kcal burned (Strava)
-// per day, and today's remaining budget. Days are local to Kuala Lumpur
+// Diet progression (#29): kcal eaten (food log) against kcal burned (Strava
+// activities plus the steps the device counted) per day, and today's remaining budget. Days are local to Kuala Lumpur
 // (docs/contracts.md section 6).
 
 export const MIN_BUDGET = 500;
@@ -34,7 +35,15 @@ export type Day = { date: string; eaten: number; burned: number };
 export type Progress = {
   budget: number | null;
   days: Day[];
-  today: { date: string; eaten: number; burned: number; remaining: number | null; items: FoodLogEntry[] };
+  today: {
+    date: string;
+    eaten: number;
+    burned: number;
+    remaining: number | null;
+    items: FoodLogEntry[];
+    /** What the device counted today (an estimate), or null when it reported nothing. Already inside `burned`. */
+    device: DeviceDay | null;
+  };
   strava: 'linked' | 'unlinked' | 'unavailable';
 };
 
@@ -55,6 +64,12 @@ export function buildProgress(member: string, days: number, now: Date, activitie
       if (d && a.kcal !== undefined) d.burned += a.kcal;
     }
   }
+  // A walk recorded by both Strava and the device would count twice; nothing reconciles them yet.
+  const device = deviceActivityByDay(member, dates[0]);
+  for (const [day, a] of device) {
+    const d = byDay.get(day);
+    if (d) d.burned += a.kcal;
+  }
   const list = dates.map((date) => {
     const d = byDay.get(date) as Day;
     return { date, eaten: Math.round(d.eaten), burned: Math.round(d.burned) };
@@ -68,6 +83,7 @@ export function buildProgress(member: string, days: number, now: Date, activitie
       ...t,
       remaining: remaining(budget, t.eaten, t.burned),
       items: entries.filter((e) => klDay(new Date(e.at)) === today),
+      device: device.get(today) ?? null,
     },
     strava: activities.kind === 'ok' ? 'linked' : activities.kind === 'unlinked' ? 'unlinked' : 'unavailable',
   };

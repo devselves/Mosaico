@@ -18,6 +18,11 @@ export function buildMemberContext(member: string, now: Date, activities: Activi
       ? `No daily kcal budget is set. Eaten today: ${p.today.eaten} kcal.`
       : `Daily budget ${p.budget} kcal. Eaten today ${p.today.eaten}, burned ${p.today.burned}, remaining ${p.today.remaining}.`,
   );
+  if (p.today.device) {
+    lines.push(
+      `The device counted ${p.today.device.steps} steps today, about ${Math.round(p.today.device.kcal)} kcal burned walking (an estimate, already in "burned").`,
+    );
+  }
   lines.push(
     p.today.items.length
       ? `Today's food log: ${p.today.items.map((e) => `${e.food.name} (${Math.round(e.kcal)} kcal)`).join('; ')}.`
@@ -45,7 +50,7 @@ export function buildMemberContext(member: string, now: Date, activities: Activi
         : 'Strava is linked; no activity in the last 7 days.',
     );
   } else {
-    lines.push(activities.kind === 'unlinked' ? 'Strava is not linked, so burned kcal are unknown.' : 'Strava data is unavailable right now.');
+    lines.push(activities.kind === 'unlinked' ? 'Strava is not linked, so burned kcal come only from the device step count.' : 'Strava data is unavailable right now.');
   }
 
   const scan = lastScan(member);

@@ -56,7 +56,7 @@ export interface RadarNode {
   angle: number;
   /** Newly appeared, so the UI can flare it. */
   isNew?: boolean;
-  /** One of the user's own registered devices. */
+  /** One of the user's own registered devices (registered in reapan). */
   owned?: boolean;
 }
 
@@ -67,10 +67,24 @@ export interface RadarState {
   scannedAt: string | null;
 }
 
-export type VerdictKind = 'scam' | 'food' | 'environment';
+export type VerdictKind = 'food' | 'environment';
+/** For food: the item's impact on today's kcal budget. */
 export type VerdictLevel = 'high' | 'medium' | 'low' | 'unknown';
 
-/** The result of one inspection. Reports signals and evidence, never "verified fake". */
+export type FoodSource = 'openfoodfacts' | 'label' | 'manual';
+
+/** A product as read from Open Food Facts or its label. Never claims halal or healthy. */
+export interface FoodItem {
+  barcode?: string;
+  name: string;
+  brand?: string;
+  kcalPerServing?: number;
+  kcalPer100g?: number;
+  servingSize?: string;
+  source: FoodSource;
+}
+
+/** The result of the last scan. Reports what the data and the label say. */
 export interface Verdict {
   kind: VerdictKind;
   level: VerdictLevel;
@@ -79,6 +93,8 @@ export interface Verdict {
   capturedAt: string;
   /** Same-origin URL of the captured image, when there is one. */
   imageUrl?: string;
+  /** Present when kind is food. */
+  food?: FoodItem;
 }
 
 export interface TwinState {

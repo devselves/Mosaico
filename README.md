@@ -1,10 +1,10 @@
 # Mosaico
 
-ScamSOS with an ESP-Mosaico as its physical companion: the device sees, hears and senses, and the ScamSOS web app is the command centre with a live digital twin of it, a voice agent (Agora) and evidence cases (SekerinShotto). Team members sign in with their devself-team member code.
+A diet and health companion. The ESP-Mosaico goes shopping: lift a product and it reads the barcode or label and shows the kcal. At home the web app is the command centre: a live digital twin of the device, diet progression, Strava activity, the orbit of places you keep going to, suggestions from your habits, and a voice agent (Agora). Team members sign in with their devself-team member code. "Mosaico" is the working name.
 
-Status: the web app in `web/` is the unmodified Agora Next.js quickstart. The ScamSOS features are not built yet.
+Status: the web app in `web/` is the Agora Next.js quickstart with a mock twin route; the device lane is in its spike. The story changed from scam checking (ScamSOS) to diet and health on 2026-11-28.
 
-- [web/](web/): the ScamSOS web app (`cd web && pnpm install && pnpm dev`; credentials in `web/.env.local`, written by `agora project env write .env.local`)
+- [web/](web/): the web app (`cd web && pnpm install && pnpm dev`; credentials in `web/.env.local`, written by `agora project env write .env.local`)
 
 - [docs/onboarding.md](docs/onboarding.md): start here: lanes, setup from a clean clone, how we work
 - [docs/contracts.md](docs/contracts.md): the twin state, the API routes and the device routes both lanes build against

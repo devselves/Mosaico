@@ -29,11 +29,20 @@ export function mockTwinState(now: Date = new Date()): TwinState {
       ],
     },
     verdict: {
-      kind: 'scam',
-      level: 'high',
-      summary: 'Message asks for an urgent bank transfer from an unknown sender.',
-      signals: ['urgency', 'payment request', 'sender not in contacts', 'link domain does not match the bank'],
+      kind: 'food',
+      level: 'medium',
+      summary: 'Chocolate malt drink 3-in-1: 120 kcal per sachet.',
+      signals: ['120 kcal per serving', 'sugar 15 g', "18% of today's remaining budget"],
       capturedAt: iso,
+      food: {
+        barcode: '0000000000000',
+        name: 'Chocolate malt drink 3-in-1',
+        brand: 'Example',
+        kcalPerServing: 120,
+        kcalPer100g: 430,
+        servingSize: '28 g',
+        source: 'openfoodfacts',
+      },
     },
   };
 }

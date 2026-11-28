@@ -1,13 +1,13 @@
 # Onboarding
 
-How to start working on ScamSOS × Mosaico. Start with [plan.md](../plan.md) for the idea, then [contracts.md](contracts.md) for the interfaces between the two lanes.
+How to start working on Mosaico. Start with [plan.md](../plan.md) for the idea, then [contracts.md](contracts.md) for the interfaces between the two lanes.
 
 ## Lanes
 
-- **Irfan: environment awareness.** The device side: the Lua job on the ESP-Mosaico, IMU posture (lifted, put down), light, motion, compass, the BLE radar feed, the face on the device.
-- **Shananth: web app and system.** ScamSOS in `web/`: the shell, devself sign-in, the twin panel, the team panel, the voice agent and the API routes. The GitHub issues labelled `lane:web` are this lane's tickets.
+- **Irfan: environment awareness and the Mac.** The device side (the Lua job on the ESP-Mosaico: posture, capture when a product is lifted, light, motion, compass, face, LEDs, battery), the radar feed, the local media processor, and the Obsidian notes. The GitHub issues labelled `lane:device` are this lane's tickets.
+- **Shananth: web app and system.** The web app in `web/`: the shell, devself sign-in, the twin panel, the food log, Open Food Facts, Strava, diet progression, the orbit, suggestions, the voice agent and the API routes. The GitHub issues labelled `lane:web` are this lane's tickets.
 
-The lanes meet only at the twin state and the device Lua app ([contracts.md](contracts.md), sections 1 and 4). Everything in the web lane can be built in mock mode, without the device, the hotspot, the radar scanner or the SekerinShotto vault.
+The lanes meet at the twin state, the device Lua app and the local processor ([contracts.md](contracts.md), sections 1, 4 and 7). Everything in the web lane can be built in mock mode, without the device, the hotspot, the radar scanner or the SekerinShotto vault.
 
 ## Set up `web/` from a clean clone
 

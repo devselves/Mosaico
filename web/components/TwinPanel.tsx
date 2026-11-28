@@ -46,6 +46,7 @@ export function TwinPanel() {
         body: JSON.stringify({ photo }),
       });
       const body = (await res.json().catch(() => ({}))) as { verdict?: TwinState['verdict']; error?: string };
+      if (res.status === 403 && !photo) return; // someone else's device: an automatic scan just doesn't happen
       if (!res.ok || !body.verdict) {
         setScanError(body.error ?? "The scan didn't finish. Try again.");
         return;
@@ -55,6 +56,22 @@ export function TwinPanel() {
       setScanError("The scan didn't finish. Try again.");
     } finally {
       setScanning(false);
+    }
+  }, []);
+  // Link the device to this account (its steps and scans then count for this member), or unlink it.
+  const [linking, setLinking] = useState(false);
+  const setLink = useCallback(async (link: boolean) => {
+    setLinking(true);
+    try {
+      const res = await fetch('/api/device/link', { method: link ? 'POST' : 'DELETE', cache: 'no-store' });
+      if (res.ok) {
+        const body = (await res.json()) as { linkedTo: string | null; mine: boolean };
+        setTwin((prev) => (prev ? { ...prev, device: { ...prev.device, operator: body.linkedTo, mine: body.mine } } : prev));
+      }
+    } catch {
+      // The next twin poll shows the true state.
+    } finally {
+      setLinking(false);
     }
   }, []);
   const scanOnAim = useCallback(() => scan(false), [scan]);
@@ -136,9 +153,17 @@ export function TwinPanel() {
             <span className="text-muted-foreground">Battery {Math.round(device.battery)}%</span>
           )}
           <span className="text-muted-foreground">Mood {capitalize(face?.mood ?? 'calm')}</span>
-          {typeof device?.operator === 'string' && device.operator && (
-            <span className="text-muted-foreground">Held by {device.operator}</span>
-          )}
+          <span className="text-muted-foreground">
+            {device?.operator ? (device.mine ? 'Linked to you' : `Linked to ${device.operator}`) : 'Not linked'}
+          </span>
+          <button
+            type="button"
+            onClick={() => void setLink(!device?.mine)}
+            disabled={linking}
+            className="rounded border border-border px-2 py-0.5 text-xs hover:bg-muted disabled:opacity-60"
+          >
+            {device?.mine ? 'Unlink' : device?.operator ? 'Link to me instead' : 'Link to me'}
+          </button>
           {twin.source === 'mock' && (
             <span className="rounded border border-border px-1.5 text-xs text-muted-foreground">
               Mock data

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireSession } from '@/lib/auth/session';
 import { deviceBase } from '@/lib/device/client';
+import { linkedMember, mayUseDevice } from '@/lib/device/link';
 import { createBarcodeLookup } from '@/lib/food/barcode';
 import { buildProgress } from '@/lib/diet/progress';
 import { addEntry, type FoodLogEntry } from '@/lib/food/log';
@@ -176,6 +177,11 @@ export function createScanHandler({ fetchImpl = fetch, now = () => new Date() }:
   return async function POST(request: Request) {
     const session = requireSession(request);
     if (session instanceof NextResponse) return session;
+
+    // A linked device scans for its member only: what it reads goes into their food log.
+    if (!mayUseDevice(session.name)) {
+      return json({ error: `The device is linked to ${linkedMember()}. Link it to yourself in the Twin panel first.` }, 403);
+    }
 
     const mock = process.env.MOSAICO_MOCK === '1';
     const base = deviceBase();

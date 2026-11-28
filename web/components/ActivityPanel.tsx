@@ -91,7 +91,7 @@ export function ActivityPanel() {
             </p>
           </div>
         ) : (
-          <p className="text-muted-foreground">Carry the Mosaico and it counts your steps.</p>
+          <p className="text-muted-foreground">Link the Mosaico to you in the Twin panel, carry it, and it counts your steps.</p>
         )}
         {!status && !error && <p className="text-muted-foreground">Checking Strava…</p>}
         {error && (

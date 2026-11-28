@@ -48,6 +48,11 @@ CREATE TABLE IF NOT EXISTS device_activity (
   kcal REAL NOT NULL,
   distance_m INTEGER NOT NULL,
   PRIMARY KEY (member, day)
+);
+CREATE TABLE IF NOT EXISTS device_link (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  member TEXT NOT NULL,
+  linked_at TEXT NOT NULL
 );`;
 
 function open(path: string): Db {

@@ -8,8 +8,8 @@ import type { ActivityState } from '@/lib/twin/types';
 // a few steps never lowers the figure. No extra request goes to the device:
 // the total is saved from the twin read the command centre already makes.
 //
-// There is one device and no pairing yet, so its steps are credited to the
-// member whose command centre is reading it.
+// The steps are credited only to the member the device is linked to
+// (lib/device/link.ts), when their command centre reads the twin.
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;

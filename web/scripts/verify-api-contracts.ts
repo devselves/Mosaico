@@ -1552,6 +1552,23 @@ async function verifyScan() {
     assert(!unsure.entry && unsure.verdict.signals.includes('not logged: the estimate is too unsure'), 'an unsure estimate is shown but not logged');
     photoReading = { isFood: false };
     assert(/Couldn't read/.test(((await getJson(await scan(asked()))) as { verdict: { summary: string } }).verdict.summary), 'a photo that is not food reads as nothing');
+    // Linking: the device then scans and counts steps for its member only; the device is told a first name, nothing else.
+    const { createLinkHandlers, linkedMember } = await import('../lib/device/link');
+    const link = createLinkHandlers(fake);
+    const other = `${COOKIE}=${createSession('Other Person', 'other-code')}`;
+    const linkReq = (method: string, cookie: string | null = member) => new NextRequest('http://localhost:3000/api/device/link', { method, headers: cookie ? { cookie } : {} });
+    assert((await link.POST(linkReq('POST', null))).status === 401, 'linking needs a session');
+    assert(((await getJson(await link.GET(linkReq('GET')))) as { linkedTo: unknown }).linkedTo === null, 'the device starts unlinked');
+    const linked = (await getJson(await link.POST(linkReq('POST')))) as { linkedTo: string; mine: boolean };
+    assert(linked.linkedTo === 'Scanner' && linked.mine && linkedMember() === 'Scanner', 'a member links the device to their account');
+    const told = seen.filter((s) => s.url === 'http://device.test/api/lua/twin/link').pop();
+    assert(told && String(told.init?.body) === '{"name":"Scanner"}' && !JSON.stringify(told.init).includes('scan-code'), 'the device is told a first name and never the member code');
+    const denied = await scan(new NextRequest('http://localhost:3000/api/scan', { method: 'POST', headers: { cookie: other } }));
+    assert(denied.status === 403 && /linked to Scanner/.test(((await getJson(denied)) as { error: string }).error), "another member can't scan with a linked device");
+    assert((await link.DELETE(linkReq('DELETE', other))).status === 409 && linkedMember() === 'Scanner', "another member can't unlink it");
+    const theirTwin = (await getJson(await twinRoute(req('/api/twin', other, 'GET')))) as { device: { operator: string; mine: boolean } };
+    assert(theirTwin.device.operator === 'Scanner' && theirTwin.device.mine === false, 'the twin says whose device it is');
+    assert(((await getJson(await link.DELETE(linkReq('DELETE')))) as { linkedTo: unknown }).linkedTo === null, 'its member can unlink it');
     const today = listEntries('Scanner', startOfKlDay(new Date('2026-11-28T04:00:00Z')));
     assert(today.length === 3, `only the barcode, label and sure photo readings should be in the log (got ${today.length})`);
   } finally {

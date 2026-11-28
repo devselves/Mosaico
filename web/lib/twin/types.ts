@@ -14,8 +14,10 @@ export type Mood = 'calm' | 'busy' | 'think' | 'alert' | 'focus';
 
 export interface DeviceInfo {
   online: boolean;
-  /** Display name of the signed-in member who holds the device, if any. */
+  /** The member the device is linked to (their account gets its steps and scans), if any. */
   operator: string | null;
+  /** True when that member is the one asking. */
+  mine?: boolean;
   /** Battery charge, 0 to 100, when the fuel gauge reports it. */
   battery: number | null;
 }

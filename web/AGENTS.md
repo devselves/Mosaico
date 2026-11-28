@@ -82,6 +82,7 @@ This quickstart is the base of Mosaico, a diet and health companion (see `../pla
 - `app/api/twin/route.ts`: `GET /api/twin`, mock only for now.
 - `lib/twin/format.ts`: `environmentRows`, which turns whatever environment fields are present into display rows and skips missing or partial ones.
 - `components/TwinPanel.tsx`: polls `GET /api/twin` every 2 s and renders device status, environment, nearby devices and the last verdict; keeps the last state when a poll fails.
+- `lib/twin/radar.ts` + `components/TwinRadar.tsx`: the radar in the Twin panel. Nodes are placed by rssi into the band between rings (`radarFraction`); the angle is for drawing only, with no compass marks.
 - New env vars (`MOSAICO_MOCK`, `DEVICE_BASE_URL`, `DEVSELF_URL`, `ANTHROPIC_API_KEY`) are server-side only and are listed in `env.local.example`.
 
 ## Patterns

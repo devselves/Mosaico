@@ -541,7 +541,40 @@ async function verifyTwinRouteAndEnvironmentRows() {
   );
 }
 
+async function verifyRadarPlacement() {
+  const { radarFraction, radarPoint } = await import('../lib/twin/radar');
+  const { mockTwinState } = await import('../lib/twin/mock');
+  const { rings, nodes } = mockTwinState().radar;
+  const band = (rssi: number) => {
+    const f = radarFraction(rssi, rings);
+    return f <= 1 / 3 ? 0 : f <= 2 / 3 ? 1 : 2;
+  };
+
+  // Rings -50/-70/-90: inside -50 is band 0, -50..-70 band 1, -70..-90 band 2.
+  const expected: Record<string, number> = { n1: 0, n2: 1, n3: 2, n4: 2 };
+  for (const node of nodes) {
+    assert(
+      band(node.rssi) === expected[node.id],
+      `radar node ${node.id} (${node.rssi} dBm) should sit in band ${expected[node.id]}`,
+    );
+  }
+  assert(Math.abs(radarFraction(-50, rings) - 1 / 3) < 1e-9, '-50 dBm should sit on the first ring');
+  assert(Math.abs(radarFraction(-70, rings) - 2 / 3) < 1e-9, '-70 dBm should sit on the second ring');
+  assert(radarFraction(-120, rings) === 1, 'weaker than the last ring should clamp to the outer ring');
+  assert(radarFraction(-10, rings) > 0, 'a very strong node should not hide under the centre');
+  assert(radarFraction(Number.NaN, rings) === 1, 'a missing rssi should clamp to the outer ring');
+  assert(
+    radarFraction(-60, []) === radarFraction(-60, rings),
+    'empty rings should fall back to -50/-70/-90',
+  );
+  const up = radarPoint(-70, 0, rings);
+  const right = radarPoint(-70, 90, rings);
+  assert(Math.abs(up.x) < 1e-9 && up.y < 0, 'angle 0 should draw straight up');
+  assert(right.x > 0 && Math.abs(right.y) < 1e-9, 'angle 90 should draw to the right');
+}
+
 async function main() {
+  await verifyRadarPlacement();
   await verifyHealthRoute();
   await verifyTwinRouteAndEnvironmentRows();
   await verifyGenerateAgoraTokenRoute();

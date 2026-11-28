@@ -13,6 +13,7 @@ import type {
 import { ErrorBoundary } from './ErrorBoundary';
 import { LoadingSkeleton } from './LoadingSkeleton';
 import { QuickstartPreCallCard } from './QuickstartPreCallCard';
+import { CommandCentrePanel } from './CommandCentrePanel';
 
 // Dynamically import the ConversationComponent with ssr disabled
 const ConversationComponent = dynamic(() => import('./ConversationComponent'), {
@@ -203,84 +204,111 @@ export default function LandingPage() {
 
   return (
     <div className="relative flex h-dvh min-h-screen flex-col overflow-hidden bg-background text-foreground">
-      {/* Hero shell: either shows the pre-call CTA or swaps in the live conversation experience. */}
-      <div
-        className={`flex min-h-0 flex-1 flex-col ${
-          showConversation
-            ? 'items-stretch justify-start'
-            : 'items-center justify-center'
-        }`}
-      >
+      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4 md:px-6">
+        <span className="text-lg font-semibold tracking-[-0.025em]">
+          ScamSOS
+        </span>
+        <span className="truncate text-sm text-muted-foreground">
+          Mosaico command centre
+        </span>
+      </header>
+
+      {/* Below lg the page scrolls: voice area first, panels stacked under it. */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+        {/* Voice area: either shows the pre-call CTA or swaps in the live conversation experience. */}
         <div
-          className={`z-10 flex min-h-0 flex-1 flex-col ${
+          className={`flex min-h-[calc(100dvh-3.5rem)] flex-none flex-col lg:min-h-0 lg:flex-1 ${
             showConversation
-              ? 'h-full w-full max-w-none items-stretch gap-0 px-0 text-left'
-              : 'w-full max-w-none items-center justify-center px-4 text-center'
+              ? 'items-stretch justify-start'
+              : 'items-center justify-center'
           }`}
         >
-          {!showConversation ? (
-            <QuickstartPreCallCard
-              isLoading={isLoading}
-              error={error}
-              onStartConversation={handleStartConversation}
-            />
-          ) : agoraData && rtmClient ? (
-            <>
-              {/* Non-fatal invite warning: the browser session can still render even if agent start failed. */}
-              {agentJoinError && (
-                <div className="p-3 bg-destructive/10 rounded-md text-destructive text-sm max-w-sm">
-                  Failed to connect with AI agent. The conversation may not work
-                  as expected.
-                </div>
-              )}
-              {/* Browser-only conversation mount: RTC provider, error boundary, and lazy-loaded call UI. */}
-              <Suspense fallback={<LoadingSkeleton />}>
-                <ErrorBoundary>
-                  <AgoraProvider>
-                    <ConversationComponent
-                      agoraData={agoraData}
-                      rtmClient={rtmClient}
-                      onTokenWillExpire={handleTokenWillExpire}
-                      onEndConversation={handleEndConversation}
-                    />
-                  </AgoraProvider>
-                </ErrorBoundary>
-              </Suspense>
-            </>
-          ) : (
-            /* Fallback if session bootstrap partially succeeded but required state is missing. */
-            <p className="text-sm text-muted-foreground">
-              Failed to load conversation data.
-            </p>
-          )}
-        </div>
-      </div>
-
-      {/* Persistent attribution footer for the pre-call and in-call views. */}
-      <footer className="fixed bottom-0 right-0 z-40 py-4 pr-4 md:py-6 md:pr-6">
-        <div className="flex items-center justify-end gap-2 text-muted-foreground">
-          <span className="text-xs font-medium tracking-wide uppercase">
-            Powered by
-          </span>
-          <a
-            href="https://agora.io/en/"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="hover:text-primary transition-colors"
-            aria-label="Visit Agora's website"
+          <div
+            className={`z-10 flex min-h-0 flex-1 flex-col ${
+              showConversation
+                ? 'h-full w-full max-w-none items-stretch gap-0 px-0 text-left'
+                : 'w-full max-w-none items-center justify-center px-4 text-center'
+            }`}
           >
-            <Image
-              src="/agora-logo-rgb-blue.svg"
-              alt="Agora"
-              width={86}
-              height={24}
-              priority
-              className="h-6 w-auto hover:opacity-80 transition-opacity translate-y-1"
-            />
-            <span className="sr-only">Agora</span>
-          </a>
+            {!showConversation ? (
+              <QuickstartPreCallCard
+                isLoading={isLoading}
+                error={error}
+                onStartConversation={handleStartConversation}
+              />
+            ) : agoraData && rtmClient ? (
+              <>
+                {/* Non-fatal invite warning: the browser session can still render even if agent start failed. */}
+                {agentJoinError && (
+                  <div className="p-3 bg-destructive/10 rounded-md text-destructive text-sm max-w-sm">
+                    Failed to connect with AI agent. The conversation may not work
+                    as expected.
+                  </div>
+                )}
+                {/* Browser-only conversation mount: RTC provider, error boundary, and lazy-loaded call UI. */}
+                <Suspense fallback={<LoadingSkeleton />}>
+                  <ErrorBoundary>
+                    <AgoraProvider>
+                      <ConversationComponent
+                        agoraData={agoraData}
+                        rtmClient={rtmClient}
+                        onTokenWillExpire={handleTokenWillExpire}
+                        onEndConversation={handleEndConversation}
+                      />
+                    </AgoraProvider>
+                  </ErrorBoundary>
+                </Suspense>
+              </>
+            ) : (
+              /* Fallback if session bootstrap partially succeeded but required state is missing. */
+              <p className="text-sm text-muted-foreground">
+                Failed to load conversation data.
+              </p>
+            )}
+          </div>
         </div>
-      </footer>
+
+        <aside className="flex shrink-0 flex-col gap-3 border-t border-border p-4 lg:w-80 lg:overflow-y-auto lg:border-l lg:border-t-0">
+          <CommandCentrePanel
+            title="Twin"
+            note="The device's face, sensors, radar and last verdict will show here."
+          />
+          <CommandCentrePanel
+            title="Team"
+            note="Your devself projects and coming events will show here after sign-in."
+          />
+          <CommandCentrePanel
+            title="Cases"
+            note="Evidence cases filed from an inspection will show here."
+          />
+
+          {/* Attribution sits in the panel column so it never covers a panel. */}
+          <footer className="mt-auto pt-2">
+            <div className="flex items-center justify-end gap-2 text-muted-foreground">
+              <span className="text-xs font-medium tracking-wide uppercase">
+                Powered by
+              </span>
+              <a
+                href="https://agora.io/en/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-primary transition-colors"
+                aria-label="Visit Agora's website"
+              >
+                <Image
+                  src="/agora-logo-rgb-blue.svg"
+                  alt="Agora"
+                  width={86}
+                  height={24}
+                  priority
+                  className="h-6 w-auto hover:opacity-80 transition-opacity translate-y-1"
+                />
+                <span className="sr-only">Agora</span>
+              </a>
+            </div>
+          </footer>
+        </aside>
+      </div>
     </div>
   );
 }

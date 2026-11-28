@@ -318,8 +318,10 @@ async function verifyInviteAgentSuccess() {
     agentUid?: string;
     remoteUids?: string[];
   } | null = null;
+  let capturedAgent: Agent | null = null;
 
-  Agent.prototype.createSession = ((sessionConfig: unknown) => {
+  Agent.prototype.createSession = (function (this: Agent, sessionConfig: unknown) {
+    capturedAgent = this;
     capturedSessionConfig = sessionConfig as {
       channel?: string;
       agentUid?: string;
@@ -375,6 +377,15 @@ async function verifyInviteAgentSuccess() {
       JSON.stringify(sessionConfig.remoteUids) ===
         JSON.stringify(['user-4321']),
       'POST /api/invite-agent should scope the session to the requesting user',
+    );
+    const agent = capturedAgent as Agent | null;
+    assert(
+      agent?.instructions?.includes('ScamSOS') && !agent.instructions.includes('Ada'),
+      'POST /api/invite-agent should start the agent with the ScamSOS prompt',
+    );
+    assert(
+      agent?.greeting?.includes('ScamSOS'),
+      'POST /api/invite-agent should start the agent with the ScamSOS greeting',
     );
   } finally {
     Agent.prototype.createSession = originalCreateSession;

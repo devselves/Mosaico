@@ -61,7 +61,8 @@ The sections below (Start Here, Patterns, Anti-Patterns, etc.) remain the canoni
 - `app/api/stop-conversation/route.ts`: stops the agent session.
 - `app/api/health/route.ts`: config health check (`200` ok, `503` misconfigured); never returns env values.
 - `app/api/chat/completions/route.ts`: optional OpenAI-compatible SSE proxy for a custom LLM (not wired by default).
-- `components/LandingPage.tsx`: session bootstrap, RTM setup, provider wiring, and conversation lifecycle.
+- `components/LandingPage.tsx`: ScamSOS command-centre shell (header, voice area, Twin/Team/Cases panels), session bootstrap, RTM setup, provider wiring, and conversation lifecycle.
+- `components/CommandCentrePanel.tsx`: empty titled panel for Twin, Team and Cases.
 - `components/ConversationComponent.tsx`: RTC join, mic publication, `AgoraVoiceAI` init, transcript state, and renewals.
 - `components/QuickstartConversationLayout.tsx`: in-call header, transcript rail, and controls dock.
 - `components/QuickstartPipelineMetrics.tsx`: per-stage latency chips from `AGENT_METRICS`.

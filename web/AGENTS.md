@@ -71,6 +71,15 @@ The sections below (Start Here, Patterns, Anti-Patterns, etc.) remain the canoni
 - `env.local.example`: local environment template.
 - `scripts/verify-api-contracts.ts`: route contract verification.
 
+### ScamSOS additions
+
+This quickstart is the base of ScamSOS (see `../plan.md`). Its own contracts live in `../docs/contracts.md`; read it before touching the twin, the device bridge or sign-in.
+
+- `lib/twin/types.ts`: the twin state shared with the ESP-Mosaico. Environment and radar fields are optional and owned by the device lane.
+- `lib/twin/mock.ts`: mock twin state, so the app runs without the device.
+- `app/api/twin/route.ts`: `GET /api/twin`, mock only for now.
+- New env vars (`MOSAICO_MOCK`, `DEVICE_BASE_URL`, `DEVSELF_URL`, `ANTHROPIC_API_KEY`) are server-side only and are listed in `env.local.example`.
+
 ## Patterns
 
 ### StrictMode Guard (`isReady`)

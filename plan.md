@@ -1,8 +1,17 @@
 # ScamSOS × Mosaico: plan
 
-Hackathon build. Status as of 2026-11-28: the web app is scaffolded in `web/` (the Agora quickstart, unmodified, `pnpm run verify` passes). The device spike is answered on paper from the firmware source; nothing has been written to the device yet.
+Hackathon build. Status as of 2026-11-28: the web app is scaffolded in `web/` (the Agora quickstart plus a mock twin route, `pnpm run verify` passes). The device spike is answered on paper from the firmware source; nothing has been written to the device yet.
 
-Related docs: [the sketches and reference images](docs/sketches.md), [what we found on the device](docs/device.md).
+Related docs: [onboarding and lanes](docs/onboarding.md), [contracts between the lanes](docs/contracts.md), [the sketches and reference images](docs/sketches.md), [what we found on the device](docs/device.md).
+
+## Lanes
+
+| Lane | Owner | Scope | Tracked in |
+|---|---|---|---|
+| Environment awareness | Irfan | the device: IMU posture (lifted, put down), light, motion, compass, BLE radar feed, the face on the device, the Lua job | this plan |
+| Web app and system | Shananth | ScamSOS in `web/`: shell, devself sign-in, twin panel, team panel, voice agent, API routes | GitHub issues labelled `lane:web` |
+
+They meet only at the twin state and the device Lua app ([contracts.md](docs/contracts.md)). The web lane builds against mock data until the device lane delivers.
 
 ## The idea
 
@@ -22,7 +31,8 @@ An inspector companion. The ESP-Mosaico is the physical device in your hand: it 
 ## Use cases, from the notebook
 
 1. **ScamSOS (hero).** Hold a suspicious message, letter, QR code or call screen up to the device. It captures the image (or voice), Claude reads the scam signals, SekerinShotto adds what has already been saved on the same scam, and the verdict shows on the device face, its LEDs and the command centre. "SOS" files an evidence case.
-2. **Food inspector (stretch).** Read a halal label and its certificate number; backtrack a food poisoning episode through saved food photos and receipts by date. The IMU detects when the device is lifted or put down (angkat/letak) to trigger a capture.
+2. **Environment awareness (Irfan's focus).** The device knows its surroundings and its own posture: lifted or put down (angkat/letak) from the IMU, light, motion, compass heading, and the BLE devices nearby. This feeds the twin and triggers captures. "Surface" in the notebook is not defined yet.
+3. **Food inspector (stretch).** Read a halal label and its certificate number; backtrack a food poisoning episode through saved food photos and receipts by date.
 
 ## Architecture
 
@@ -110,5 +120,6 @@ One phase per commit, with a review stop between phases. Phases 0 to 4 make a de
 - Deadline and judging criteria.
 - An Anthropic API key (goes in `web/.env.local`, never committed).
 - Is the reading of "identical" right (one twin state drawn the same everywhere)?
+- What does "surface" mean on notebook page 2 (the surface the device rests on, a surface type, something else)?
 - Register this repo as a devself-team project, so progress on it can be posted and checked?
 - Who may use the SekerinShotto features: only you, or named members you choose?

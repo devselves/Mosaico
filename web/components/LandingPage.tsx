@@ -19,6 +19,7 @@ import { TwinPanel } from './TwinPanel';
 import { TeamPanel } from './TeamPanel';
 import { ActivityPanel } from './ActivityPanel';
 import { DietPanel } from './DietPanel';
+import { OrbitPanel } from './OrbitPanel';
 
 // Dynamically import the ConversationComponent with ssr disabled
 const ConversationComponent = dynamic(() => import('./ConversationComponent'), {
@@ -305,10 +306,7 @@ export default function LandingPage({ memberName }: { memberName: string }) {
           </ErrorBoundary>
           <DietPanel />
           <ActivityPanel />
-          <CommandCentrePanel
-            title="Orbit"
-            note="The places you keep going to, and what you bought there, will show here."
-          />
+          <OrbitPanel />
           <TeamPanel />
 
           {/* Attribution sits in the panel column so it never covers a panel. */}

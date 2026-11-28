@@ -1803,7 +1803,81 @@ async function verifyDietProgress() {
   }
 }
 
+async function verifyOrbit() {
+  const { mkdtempSync, rmSync } = await import('fs');
+  const { tmpdir } = await import('os');
+  const { join } = await import('path');
+  const { buildOrbit } = await import('../lib/orbit/build');
+  const { encodePolyline } = await import('../lib/strava/polyline');
+  const { GET: orbitRoute } = await import('../app/api/orbit/route');
+  const { addEntry } = await import('../lib/food/log');
+  const { closeDataDb } = await import('../lib/data/db');
+  const { createSession, SESSION_COOKIE: COOKIE } = await import('../lib/auth/session');
+
+  const grocer = { name: 'Grocer', lat: 3.139, lng: 101.687 };
+  const entry = (at: string, name: string, kcal: number, place?: object) =>
+    ({ id: at + name, memberId: 'A', at, food: { name, source: 'manual' }, servings: 1, kcal, source: 'manual', ...(place ? { place } : {}) }) as never;
+  const route = encodePolyline([[3.13, 101.68], [3.14, 101.69], [3.15, 101.7]]);
+  const o = buildOrbit(
+    [
+      entry('2026-11-26T02:00:00Z', 'Banana', 105, grocer),
+      entry('2026-11-26T03:00:00Z', 'Banana', 105, grocer),
+      entry('2026-11-27T02:00:00Z', 'Malt drink', 120, grocer),
+      entry('2026-11-27T05:00:00Z', 'Roti canai', 301, { name: 'Mamak', lat: 3.147, lng: 101.695 }),
+      entry('2026-11-27T06:00:00Z', 'Home snack', 90),
+    ],
+    [
+      { id: '1', type: 'Run', start: '2026-11-26T00:00:00Z', distanceM: 1, movingTimeS: 1, polyline: route },
+      { id: '2', type: 'Run', start: '2026-11-27T00:00:00Z', distanceM: 1, movingTimeS: 1, polyline: route },
+      { id: '3', type: 'Walk', start: '2026-11-27T00:00:00Z', distanceM: 1, movingTimeS: 1 },
+    ],
+  );
+  assert(o.places.length === 2 && o.places[0].name === 'Grocer', 'places with coordinates should be grouped, busiest first');
+  assert(o.places[0].visits === 2, 'visits should count distinct days, not entries');
+  assert(
+    JSON.stringify(o.places[0].notes) === JSON.stringify([{ title: 'Banana', count: 2, kcal: 210 }, { title: 'Malt drink', count: 1, kcal: 120 }]),
+    'notes should list each item with its count and kcal',
+  );
+  assert(o.routes.length === 1, 'the same route run twice should be one route');
+  assert(o.heat.length > 0 && Math.max(...o.heat.map((h) => h[2])) === 1 && o.heat.every((h) => h[2] > 0 && h[2] <= 1), 'heat weights should be scaled to at most 1');
+  assert(buildOrbit([], []).places.length === 0, 'no data should give an empty orbit');
+
+  const dir = mkdtempSync(join(tmpdir(), 'mosaico-orbit-'));
+  const keys = ['MOSAICO_DATA_DIR', 'MOSAICO_MOCK'] as const;
+  const env = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  process.env.MOSAICO_DATA_DIR = dir;
+  const erin = `${COOKIE}=${createSession('Erin', 'e-code')}`;
+  const frank = `${COOKIE}=${createSession('Frank', 'f-code')}`;
+  const get = (cookie: string | null) => orbitRoute(new NextRequest('http://localhost:3000/api/orbit', { headers: cookie ? { cookie } : {} }));
+
+  try {
+    assert((await get(null)).status === 401, 'the orbit should need a session');
+
+    // Mock mode: heat, two routes, places whose notes list items, kcal and visits.
+    process.env.MOSAICO_MOCK = '1';
+    const mock = (await getJson(await get(erin))) as unknown as { places: { notes: unknown[]; visits: number }[]; heat: unknown[]; routes: unknown[] };
+    assert(mock.routes.length === 2 && mock.heat.length > 0, 'mock mode should show heat and two routes');
+    assert(mock.places.length >= 2 && mock.places.every((p) => p.notes.length > 0 && p.visits > 0), 'mock places should carry notes and visits');
+    delete process.env.MOSAICO_MOCK;
+    closeDataDb();
+
+    // Only the signed-in member's places.
+    addEntry('Erin', { at: new Date().toISOString(), food: { name: 'Kopi', source: 'manual' }, servings: 1, kcal: 80, source: 'manual', place: { name: 'Kopitiam', lat: 3.1, lng: 101.6 } });
+    const mine = (await getJson(await get(erin))) as unknown as { places: { name: string }[] };
+    const theirs = (await getJson(await get(frank))) as unknown as { places: unknown[] };
+    assert(mine.places.some((p) => p.name === 'Kopitiam') && theirs.places.length === 0, "the orbit should show only the member's own places");
+  } finally {
+    closeDataDb();
+    rmSync(dir, { recursive: true, force: true });
+    for (const k of keys) {
+      if (env[k] === undefined) delete process.env[k];
+      else process.env[k] = env[k];
+    }
+  }
+}
+
 async function main() {
+  await verifyOrbit();
   await verifyDietProgress();
   await verifyStravaActivities();
   await verifyStravaLink();

@@ -52,6 +52,18 @@ Responses:
 - Session: `200 { "name" }` or `401`.
 - `GET /api/twin`, `GET /api/generate-agora-token`, `POST /api/invite-agent` and `POST /api/stop-conversation` answer `401 { "error": "Sign in first." }` without a session.
 
+### `GET|POST /api/device/<route>`
+
+A members-only proxy to the device (docs/contracts.md section 4). `GET` `ping`, `state` (passes `?since=`), `capture/latest` (JPEG) and `voice/clip-<n>.wav`; `POST` `face`, `view`, `radar`, `verdict`, `clear`, `calibrate`, `capture` and `say` with a JSON body (16 KB max; an empty body is sent as `{}`). Only a numeric `?since=` is forwarded. Responses keep the device's status; their content type is passed only for JSON, JPEG and WAV or MP3 audio, else `application/octet-stream`, always with `nosniff`. A member can make the device play any URL with `say`, so the team is trusted with that.
+
+- The device's status and body pass through.
+- `401` without a session; `404` for any other route; `405` for the wrong method; `400` for a non-JSON body; `413` for a body over 16 KB; `502` when the device doesn't answer (2 s, 10 s for capture and files).
+- With `MOSAICO_MOCK=1` or no `DEVICE_BASE_URL`: `state` and `ping` give mock data, posts give `204`, and captures and clips give `503`.
+
+### `GET /api/twin`
+
+A `TwinState`. With `DEVICE_BASE_URL` set and the device answering within 2 s it has `source: "device"`, normalised `device`, `face` and `environment`, an empty radar and `verdict: null`. Otherwise it is the mock (`source: "mock"`). `401` without a session.
+
 ### `GET /api/health`
 
 No input. Reports whether required config is present, never the values.

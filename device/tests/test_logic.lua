@@ -1,5 +1,7 @@
 -- Checks for the twin's pure Lua logic, on the Mac: lua device/tests/test_logic.lua
--- The libraries take the screen as a parameter, so a fake screen records the drawing calls.
+-- Motions are synthesised physically: the accelerometer reads specific force f = (a - g) / 9.80665 in the
+-- sensor frame, the gyroscope reads the body rotation rate. The libraries take the screen as a parameter,
+-- so a fake screen records the drawing calls.
 
 local root = arg[0]:match("^(.*)/tests/") or "device"
 package.path = root .. "/skills/mosaico_twin/scripts/lib/?.lua;" .. package.path
@@ -7,7 +9,9 @@ package.path = root .. "/skills/mosaico_twin/scripts/lib/?.lua;" .. package.path
 local Pose = require("pose")
 local Face = require("face")
 local Radar = require("radar")
+local Compass = require("compass")
 
+local G = 9.80665
 local failures = 0
 local function check(cond, msg)
   if not cond then
@@ -16,98 +20,105 @@ local function check(cond, msg)
   end
 end
 
--- Pose ------------------------------------------------------------------------
--- 50 Hz samples. Rest on a table (z = 1 g), lift, carry, put down, rest.
+-- Deterministic noise like the board's (about +-0.0025 g, +-0.2 deg/s).
+local seed = 12345
+local function noise(scale)
+  seed = (seed * 1103515245 + 12345) % 2147483648
+  return ((seed / 2147483648) - 0.5) * 2 * scale
+end
+
+-- A simulator: device flat (sensor z up), optional vertical motion z(t) and rotation about x.
+local function run(p, from_ms, to_ms, fn, log)
+  local t = from_ms
+  while t < to_ms do
+    local ax, ay, az, gx, gy, gz = fn(t / 1000)
+    local s, changed = p:update(ax + noise(0.0025), ay + noise(0.0025), az + noise(0.0025), t,
+      (gx or 0) + noise(0.2), (gy or 0) + noise(0.2), (gz or 0) + noise(0.2))
+    if log and changed then log[#log + 1] = { t = t, s = s } end
+    t = t + 20
+  end
+  return t
+end
+local function rest(_) return 0, 0, 1.003 end   -- a 0.3% scale error, which g0 must absorb
+local function first(log, state, after)
+  for _, e in ipairs(log) do
+    if e.s == state and e.t >= (after or 0) then return e.t end
+  end
+end
+
+-- Pose: a 20 cm lift in 0.8 s (z = 0.1 (1 - cos(pi t / 0.8)), peak 1.5 m/s^2), then held still.
 do
-  local p = Pose.new()
-  local t, dt = 0, 20
-  local log = {}
-  local function feed(ms, fx)
-    local stop = t + ms
-    while t < stop do
-      local x, y, z = fx(t)
-      local s = p:update(x, y, z, t)
-      log[#log + 1] = { t = t, s = s }
-      t = t + dt
-    end
-  end
-  local function rest(_) return 0.0, 0.0, 1.0 end
-  feed(2000, function(tt) return 0.0, 0.0, 1.0 + 0.003 * math.sin(tt) end)
-  check(p.state == "still", "at rest on a table reads still, got " .. p.state)
+  local p, log = Pose.new(), {}
+  local t = run(p, 0, 2000, rest, log)
+  check(p.state == "still" and #log == 0, "at rest: still, no events")
+  check(math.abs(p.g0 - 1.003) < 0.002, "g0 learns the sensor's 1.003 g at rest, got " .. p.g0)
+  local start = t
+  t = run(p, t, t + 800, function(s)
+    local tau = (s - start / 1000)
+    local a = 0.1 * (math.pi / 0.8) ^ 2 * math.cos(math.pi * tau / 0.8)
+    return 0, 0, 1.003 + a / G
+  end, log)
+  local lifted = first(log, "lifted", start)
+  check(lifted and lifted - start <= 500, "a 20 cm lift reads lifted within 500 ms")
+  t = run(p, t, t + 1200, rest, log)
+  check(first(log, "placed", start), "held still afterwards reads placed")
+  check(p.last_h and math.abs(p.last_h - 0.20) < 0.06, "height change about 0.20 m, got " .. tostring(p.last_h))
+  run(p, t, t + 3000, rest, log)
+  check(p.state == "still", "then still")
+end
 
-  local lift_start = t
-  feed(300, function(_) return 0.05, 0.02, 1.25 end) -- upward push
-  local first_lifted
-  for _, e in ipairs(log) do
-    if e.t >= lift_start and e.s == "lifted" then first_lifted = e.t break end
-  end
-  check(first_lifted and first_lifted - lift_start <= 500, "lifted within 500 ms of the push")
+-- Pose: a gentle 5 cm lift in 1 s (peak 0.025 g, no rotation) is still caught by the height.
+do
+  local p, log = Pose.new(), {}
+  local t = run(p, 0, 2000, rest)
+  local start = t
+  run(p, t, t + 1000, function(s)
+    local tau = s - start / 1000
+    return 0, 0, 1.003 + 0.025 * (math.pi / 1.0) ^ 2 * math.cos(math.pi * tau / 1.0) / G
+  end, log)
+  check(first(log, "lifted", start), "a gentle 5 cm lift reads lifted")
+end
 
-  feed(2500, function(tt) return 0.2 * math.sin(tt / 90), 0.15 * math.cos(tt / 70), 1.0 + 0.2 * math.sin(tt / 50) end)
-  check(p.state == "moving", "carried around reads moving, got " .. p.state)
+-- Pose: a tap on the table (0.15 g for 40 ms) moves nothing: never lifted.
+do
+  local p, log = Pose.new(), {}
+  local t = run(p, 0, 2000, rest)
+  t = run(p, t, t + 40, function(_) return 0, 0, 1.153 end, log)
+  run(p, t, t + 2000, rest, log)
+  check(not first(log, "lifted"), "a tap is not a lift")
+  check(first(log, "placed"), "a tap settles as placed")
+end
 
-  local put_down = t
-  feed(1000, rest)
-  local first_placed
-  for _, e in ipairs(log) do
-    if e.t >= put_down and e.s == "placed" then first_placed = e.t break end
-  end
-  check(first_placed ~= nil, "putting it down reads placed")
+-- Pose: picked up by tilting 25 degrees about x in 0.5 s (gravity rotates in the sensor frame).
+do
+  local p, log = Pose.new(), {}
+  local t = run(p, 0, 2000, rest)
+  local start = t
+  t = run(p, t, t + 500, function(s)
+    local ang = math.rad(25) * (s - start / 1000) / 0.5
+    return 0, math.sin(ang) * 1.003, math.cos(ang) * 1.003, 50, 0, 0
+  end, log)
+  check(first(log, "lifted", start), "a 25 degree tilt while moving reads lifted")
+  check(p.tilt > 18, "the attitude followed the tilt, got " .. string.format("%.1f", p.tilt))
+end
 
-  local settle = t
-  feed(5000, function(tt) return 0.0, 0.0, 1.0 + 0.004 * math.sin(tt / 30) end)
-  check(p.state == "still", "settled again")
-
-  -- A gentle pick-up: the magnitude stays within 0.02 g of 1 g, but the device rotates at 20-40 deg/s.
-  local p2 = Pose.new()
-  local t2 = 0
-  local function feed2(ms, fx)
-    local stop = t2 + ms
-    while t2 < stop do
-      local ax, ay, az, gx, gy, gz = fx(t2)
-      p2:update(ax, ay, az, t2, gx, gy, gz)
-      t2 = t2 + 20
-    end
-  end
-  feed2(2000, function(_) return 0.0, 0.0, 1.0, 0.3, -0.2, 0.1 end)
-  check(p2.state == "still", "gyro noise at rest stays still")
-  local gentle = t2
-  local lifted_at
-  local stop = t2 + 600
-  while t2 < stop do
-    local s = p2:update(0.0, 0.01, 1.015, t2, 25.0, 10.0, 3.0)
-    if s == "lifted" and not lifted_at then lifted_at = t2 end
-    t2 = t2 + 20
-  end
-  check(lifted_at and lifted_at - gentle <= 500, "a gentle pick-up (gyro only) reads lifted within 500 ms")
-
-  -- A slow tilt with no gyro data: the gravity direction moves 10 degrees.
-  local p3 = Pose.new()
-  local t3 = 0
-  for _ = 1, 100 do p3:update(0.0, 0.0, 1.0, t3); t3 = t3 + 20 end
-  local seen_lift = false
-  for _ = 1, 20 do
-    if p3:update(0.17, 0.0, 0.985, t3) == "lifted" then seen_lift = true end
-    t3 = t3 + 20
-  end
-  check(seen_lift, "a 10 degree tilt counts as picked up (then settles as placed if held perfectly still)")
-  local flips = 0
-  for i = 2, #log do
-    if log[i].t >= settle + 1600 and log[i].s ~= log[i - 1].s then flips = flips + 1 end
-  end
-  check(p.state == "still", "5 s at rest reads still, got " .. p.state)
-  check(flips == 0, "no flicker while at rest, got " .. flips .. " changes")
+-- Pose: a 0.25 s free fall, then a 4 g impact: dropped.
+do
+  local p, log = Pose.new(), {}
+  local t = run(p, 0, 2000, rest)
+  t = run(p, t, t + 250, function(_) return 0, 0, 0.02 end, log)
+  t = run(p, t, t + 40, function(_) return 0, 0, 4.0 end, log)
+  check(first(log, "dropped"), "free fall then impact reads dropped")
 end
 
 -- Fake screen ------------------------------------------------------------------
 local function fake_screen()
   local calls = {}
-  local s = setmetatable({ calls = calls }, {
+  return setmetatable({ calls = calls }, {
     __index = function(_, name)
       return function(_, ...) calls[#calls + 1] = { name = name, args = { ... } } end
     end,
   })
-  return s
 end
 local function color(r, g, b) return string.format("%d,%d,%d", r, g, b) end
 local function count(calls, name)
@@ -116,7 +127,7 @@ local function count(calls, name)
   return n
 end
 
--- Face ------------------------------------------------------------------------
+-- Face, stateless ----------------------------------------------------------------
 do
   for _, name in ipairs({ "calm", "busy", "think", "alert", "focus" }) do
     local s = fake_screen()
@@ -138,6 +149,55 @@ do
   check(Face.get("nonsense") == Face.MOODS.calm, "an unknown mood falls back to calm")
 end
 
+-- Face, physics --------------------------------------------------------------------
+local function step(face, seconds, mood, motion)
+  for _ = 1, math.floor(seconds / 0.05 + 0.5) do face:update(0.05, mood, motion) end
+end
+do
+  -- Googly pupils roll downhill: tilted 30 degrees so gravity in the screen plane points right.
+  local f = Face.new()
+  step(f, 2.0, "calm", { gx = G * math.sin(math.rad(30)), gy = 0, ax = 0, ay = 0, a_up = 0 })
+  local travel = 150 * f.m.eye_r * 0.5
+  check(f.pupils[1].x > 0.95 * travel and math.abs(f.pupils[1].y) < 0.1 * travel, "pupils roll to the low side")
+  -- Lying flat, gravity is perpendicular to the screen: the pupils stay put (no restoring force).
+  local x0 = f.pupils[1].x
+  step(f, 2.0, "calm", { gx = 0, gy = 0, ax = 0, ay = 0, a_up = 0 })
+  check(math.abs(f.pupils[1].x - x0) < 0.05 * travel, "flat: the pupils stay where they stopped")
+  -- They never leave the eye, however hard they are thrown.
+  step(f, 0.3, "calm", { gx = 0, gy = 0, ax = -60, ay = 40, a_up = 0 })
+  local p = f.pupils[2]
+  check(math.sqrt(p.x * p.x + p.y * p.y) <= travel + 1e-6, "pupils stay inside the eye")
+end
+do
+  -- The body lags behind an acceleration (inertia), then settles back when it stops.
+  local f = Face.new()
+  step(f, 0.6, "calm", { gx = 0, gy = 0, ax = 3, ay = 0, a_up = 0 })
+  check(f.body.x < -3, "accelerating right, the body lags to the left, got " .. string.format("%.2f", f.body.x))
+  step(f, 3.0, "calm", nil)
+  check(math.abs(f.body.x) < 0.3, "it settles back once the acceleration stops")
+  -- Accelerating upwards squashes it; it springs back afterwards.
+  step(f, 0.15, "calm", { gx = 0, gy = 0, ax = 0, ay = 0, a_up = 4 })
+  check(f.squash.s < -0.02, "upward acceleration squashes the blob, got " .. string.format("%.3f", f.squash.s))
+  step(f, 3.0, "calm", nil)
+  check(math.abs(f.squash.s) < 0.005, "and it springs back")
+end
+do
+  -- Moods blend through time instead of jumping.
+  local f = Face.new()
+  f:update(0.05, "alert", nil)
+  check(f.m.rgb[1] > 79 and f.m.rgb[1] < 224, "after 50 ms the colour is on its way")
+  step(f, 1.5, "alert", nil)
+  check(f.m.rgb[1] > 218 and f.m.rgb[2] < 96, "after 1.5 s it is red")
+  local s = fake_screen()
+  f:paint(s, color, 240, 240, 150)
+  check(count(s.calls, "fill_round_rect") == 2, "the physical face draws two eyes")
+end
+do
+  -- Pose to screen: gravity tilted towards sensor +x shows up as screen gravity on the x axis.
+  local motion = Face.motion_from_pose({ up = { -0.5, 0, 0.866 }, lin = { 0, 0, 0 } })
+  check(math.abs(motion.gx - 4.9) < 0.1 and math.abs(motion.gy) < 1e-9, "screen gravity follows the tilt")
+end
+
 -- Radar -----------------------------------------------------------------------
 do
   local s = fake_screen()
@@ -157,13 +217,10 @@ end
 
 -- Compass ---------------------------------------------------------------------
 do
-  local Compass = require("compass")
-  -- Flat (gravity on +z), field pointing along +x: heading 0; along -y: 90 (east, clockwise).
   check(Compass.heading(30, 0, -40, 0, 0, 1) == 0, "field along +x reads 0")
   check(Compass.heading(0, -30, -40, 0, 0, 1) == 90, "field along -y reads 90")
   check(Compass.heading(-30, 0, -40, 0, 0, 1) == 180, "field along -x reads 180")
   check(Compass.heading(0, 0, 0, 0, 0, 1) == nil, "no field, no heading")
-  -- A small tilt barely changes the heading.
   local h = Compass.heading(30, 0, -40, 0.1, 0.0, 0.995)
   check(h and (h <= 15 or h >= 345), "a 6 degree tilt keeps the heading near 0, got " .. tostring(h))
 end

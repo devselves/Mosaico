@@ -72,6 +72,8 @@ local color = display.color
 
 -- State ------------------------------------------------------------------------
 local pose = Pose.new()
+local face = Face.new()   -- the physical face: inertia, squash, googly pupils, blended moods
+local last_tick = system.millis()
 local st = {
   mood = "calm",
   view = "face",
@@ -236,7 +238,7 @@ local function draw(now)
   else
     local cy = showing_result and math.floor(H * 0.32) or math.floor(H * 0.42)
     local radius = showing_result and math.floor(W * 0.2) or math.floor(W * 0.28)
-    Face.draw(screen, color, current_mood(now), t, W // 2, cy, radius)
+    face:paint(screen, color, W // 2, cy, radius)
     if showing_result then
       local v = st.verdict
       local food = type(v.food) == "table" and v.food or {}
@@ -249,8 +251,8 @@ local function draw(now)
       local nw = screen:measure_text(name, { font_size = 24 })
       screen:text(math.max(8, (W - nw) // 2), math.floor(H * 0.74), name, { font_size = 24, color = "#9fd8c4" })
     else
-      local line = string.format("%s  light %s%%  %s", pose.state, tostring(st.light or "-"),
-        st.motion and "motion" or "")
+      local line = string.format("%s  tilt %d  light %s%%  %s", pose.state, math.floor((pose.tilt or 0) + 0.5),
+        tostring(st.light or "-"), st.motion and "motion" or "")
       local lw = screen:measure_text(line, { font_size = 20 })
       screen:text(math.max(8, (W - lw) // 2), math.floor(H * 0.82), line, { font_size = 20, color = "#5f8f80" })
     end
@@ -269,6 +271,9 @@ local function publish(now)
       light = st.light ~= nil and { percent = st.light, raw = st.light_raw } or nil,
       heading = st.heading,
       gyro_dps = st.gyro,
+      tilt = math.floor((pose.tilt or 0) * 10 + 0.5) / 10,          -- degrees from the resting attitude
+      vz = math.floor((pose.vz or 0) * 1000 + 0.5) / 1000,           -- m/s, vertical, during motion
+      height = pose.last_h and math.floor(pose.last_h * 1000 + 0.5) / 1000 or nil,   -- m, last episode
     },
     compass = mag and { calibration = calibration } or nil,
     events = st.events,
@@ -298,6 +303,8 @@ local ok, err = xpcall(function()
       handle(msg, now)
     end
     read_imu(now)
+    face:update((now - last_tick) / 1000, current_mood(now), Face.motion_from_pose(pose))
+    last_tick = now
     if tick % 5 == 0 then read_slow() end
     if st.calibrating_until > 0 or tick % 5 == 2 then read_compass(now) end
     if tick % 2 == 0 then draw(now) end

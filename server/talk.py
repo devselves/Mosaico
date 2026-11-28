@@ -5,7 +5,7 @@ No browser and no Agora call needed. This runs on the Mac and does the thinking:
 
   tap on the device -> 5 s clip -> Whisper here (processor /v1/audio)
     -> if you asked about what it sees ("what is this", "scan", "how many calories is this"):
-         device camera -> barcode or label here (/v1/image) -> Open Food Facts, else Claude names the food (/v1/food-photo)
+         a 4 s pause to turn the camera to the food -> device camera -> barcode or label here (/v1/image) -> Open Food Facts, else Claude names the food (/v1/food-photo)
     -> Claude writes one or two spoken sentences (/v1/ask, Claude Code on this Mac)
     -> macOS `say` -> MP3 -> the device fetches and plays it (POST /api/lua/twin/say)
 
@@ -41,6 +41,7 @@ PROCESSOR = os.environ.get("PROCESSOR_URL", "http://127.0.0.1:8787").rstrip("/")
 TOKEN = os.environ.get("PROCESSOR_TOKEN", "")
 VOICE = os.environ.get("MOSAICO_VOICE", "Samantha")
 OFF_AGENT = "mosaico-hackathon/0.1 (diet companion demo)"
+AIM_SECONDS = 4   # time to point the camera at the food after asking
 
 SYSTEM = (
     "You are Mosaico, a small diet companion device with a face. You are speaking aloud through a tiny speaker, "
@@ -173,6 +174,10 @@ def handle_clip(path: str, folder: Path) -> None:
         else:
             view = None
             if wants_look(transcript):
+                # They were just speaking into the device, so the camera (on the screen side) faces them,
+                # not the food: give them a moment to turn it before the photo.
+                loader("Turn me to it")
+                time.sleep(AIM_SECONDS)
                 loader("Looking")
                 view = describe_view()
             loader("Thinking")

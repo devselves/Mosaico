@@ -33,7 +33,7 @@ export function TwinRadar({ rings, nodes, labelled }: TwinRadarProps) {
         <circle r={3} className="fill-foreground" />
   
         {nodes.map((node, i) => {
-          const p = radarPoint(node.rssi, node.angle, rings);
+          const p = radarPoint(node.rssi, node.angle);
           const x = p.x * R;
           const y = p.y * R;
           const label = i < labelled ? String(i + 1) : null;

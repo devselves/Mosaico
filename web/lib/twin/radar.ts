@@ -10,37 +10,25 @@ export const radarRings = (rings: readonly number[] | null | undefined): number[
 };
 
 /**
- * Distance from the centre as a fraction of the outer ring (0 to 1).
- * Rings are spaced evenly; between rings the position is linear in dBm, so a
- * node always sits in the band its rssi belongs to. The centre stands for one
- * ring step stronger than the first ring (-30 dBm for -50/-70/-90).
+ * Distance from the centre as a fraction of the outer radius, by reapan's
+ * formula that the device and panvim also use (docs/contracts.md section 1):
+ * clamp((-30 - rssi) / 70, 0.06, 1). Rings -50/-70/-90 sit at 0.29, 0.57, 0.86.
+ * The floor keeps a very strong node off the centre dot; a missing rssi sits
+ * on the edge.
  */
-export function radarFraction(rssi: number, rings?: readonly number[] | null): number {
-  const rs = radarRings(rings);
-  const n = rs.length;
-  const step = n > 1 ? rs[0] - rs[1] : 20;
-  const stops: [number, number][] = [[rs[0] + step, 0], ...rs.map((r, i): [number, number] => [r, (i + 1) / n])];
-
-  if (!Number.isFinite(rssi) || rssi <= rs[n - 1]) return 1;
-  for (let i = 0; i < stops.length - 1; i++) {
-    const [hi, fHi] = stops[i];
-    const [lo, fLo] = stops[i + 1];
-    if (rssi >= lo) {
-      const f = rssi >= hi ? fHi : fHi + ((hi - rssi) / (hi - lo)) * (fLo - fHi);
-      return Math.max(f, MIN_FRACTION);
-    }
-  }
-  return 1;
+export function radarFraction(rssi: number): number {
+  if (!Number.isFinite(rssi)) return 1;
+  return Math.min(1, Math.max(MIN_FRACTION, (-30 - rssi) / 70));
 }
 
 /** Unit-circle position: angle 0 is up, clockwise. The angle is for drawing only. */
-export function radarPoint(rssi: number, angle: number, rings?: readonly number[] | null) {
-  const f = radarFraction(rssi, rings);
+export function radarPoint(rssi: number, angle: number) {
+  const f = radarFraction(rssi);
   const a = ((Number.isFinite(angle) ? angle : 0) * Math.PI) / 180;
   return { x: f * Math.sin(a), y: -f * Math.cos(a) };
 }
 
+/** Where each ring is drawn, by the same formula as the nodes. */
 export function radarRingFractions(rings?: readonly number[] | null): number[] {
-  const n = radarRings(rings).length;
-  return Array.from({ length: n }, (_, i) => (i + 1) / n);
+  return radarRings(rings).map((r) => radarFraction(r));
 }

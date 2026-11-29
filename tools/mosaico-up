@@ -1,0 +1,68 @@
+#!/bin/bash
+# mosaico-up -- start, stop or check the two services on this Mac that talk to the board:
+# the web app (the one reader of the board) and direct talk (tap, speak, it answers).
+#
+#   tools/mosaico-up            start both (replacing any that are running)
+#   tools/mosaico-up status     what is running, and whether this window can reach the board
+#   tools/mosaico-up stop
+#
+# Run it from a normal terminal window, not inside tmux. macOS decides per app whether a program may reach
+# devices on the local network, and a tmux server counts as its own app: programs started under it can be
+# refused ("No route to host") while the same command works elsewhere.
+#
+# Everything comes from web/.env.local (addresses, tokens, MOSAICO_OWNER, MOSAICO_INBOX); nothing is printed
+# from it. Logs go to ~/Library/Logs/mosaico/.
+set -u
+ROOT="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/.." && pwd)"
+LOGS="$HOME/Library/Logs/mosaico"
+ENV="$ROOT/web/.env.local"
+[ -f "$ENV" ] || { echo "missing $ENV"; exit 1; }
+set -a; . "$ENV"; set +a
+PORT="${MOSAICO_WEB_PORT:-3000}"
+TALK_PORT="${MOSAICO_TALK_PORT:-8791}"
+LOCAL="http://127.0.0.1:$PORT/api/local"
+DEVICE="${DEVICE_BASE_URL:-}"
+
+can_reach() {  # with python, the way direct talk does, so it shows what the services will see
+  python3 - "$DEVICE" <<'EOF'
+import sys, urllib.request
+try:
+    urllib.request.urlopen(sys.argv[1] + "/api/lua/twin/ping", timeout=4)
+except Exception as err:
+    sys.exit(str(getattr(err, "reason", err)))
+EOF
+}
+
+stop() {
+  pkill -f "$ROOT/server/talk.py" 2>/dev/null; pkill -f "server/talk.py" 2>/dev/null
+  for pid in $(lsof -nP -t -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null); do kill "$pid" 2>/dev/null; done
+  sleep 1
+}
+
+status() {
+  lsof -nP -t -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1 && echo "web app      running on :$PORT" || echo "web app      not running"
+  pgrep -f "server/talk.py" >/dev/null && echo "direct talk  running" || echo "direct talk  not running"
+  [ -n "${TMUX:-}" ] && echo "note         this window is inside tmux (see the top of this script)"
+  if [ -z "$DEVICE" ]; then echo "board        DEVICE_BASE_URL is not set"; return; fi
+  why=$(can_reach 2>&1) && echo "board        reachable from this window" || echo "board        NOT reachable from this window: $why"
+}
+
+case "${1:-up}" in
+  stop) stop; status ;;
+  status) status ;;
+  up)
+    [ -n "${TMUX:-}" ] && echo "warning: inside tmux; the board may be unreachable from here"
+    mkdir -p "$LOGS"; chmod 700 "$LOGS"
+    stop
+    [ -d "$ROOT/web/.next" ] || (cd "$ROOT/web" && pnpm -s build) || exit 1
+    (cd "$ROOT/web" && PORT="$PORT" nohup pnpm start >> "$LOGS/web.log" 2>&1 &)
+    for _ in $(seq 1 20); do curl -s -m 2 -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 1; done
+    lan=$(ipconfig getifaddr "$(route -n get "$(echo "$DEVICE" | sed -E 's#https?://([^:/]+).*#\1#')" 2>/dev/null | awk '/interface:/{print $2}')" 2>/dev/null)
+    [ -n "$lan" ] || { echo "could not find this Mac's address on the board's network"; status; exit 1; }
+    (cd "$ROOT" && MOSAICO_URL="$DEVICE" MOSAICO_LAN_URL="http://$lan:$TALK_PORT" \
+      MOSAICO_STATE_URL="$LOCAL/device-state" MOSAICO_SUMMARY_URL="$LOCAL/summary" MOSAICO_ASK_URL="$LOCAL/ask" \
+      SEKERIN_BIN="${SEKERIN_BIN:-$(command -v sekerinshotto)}" PAN_BIN="${PAN_BIN:-$(command -v pan)}" \
+      nohup python3 server/talk.py >> "$LOGS/talk.log" 2>&1 &)
+    sleep 2; status ;;
+  *) sed -n '2,8p' "$0" ;;
+esac

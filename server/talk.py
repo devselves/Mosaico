@@ -16,7 +16,9 @@ the photo go to Anthropic through Claude Code; a barcode number goes to Open Foo
     MOSAICO_URL=http://<device> MOSAICO_LAN_URL=http://<this mac>:8791 \\
     PROCESSOR_URL=http://127.0.0.1:8787 PROCESSOR_TOKEN=... python3 server/talk.py
 
-With MOSAICO_STATE_URL (the web app's /api/local/device-state) and MOSAICO_LOCAL_TOKEN it reads the device's state
+With MOSAICO_ASK_URL (the web app's /api/local/ask) a turn is answered as the member the device is linked to:
+it knows their day and can log food, set the budget and undo. Unlinked, or with the app down, the answer is a
+general one. With MOSAICO_STATE_URL (the web app's /api/local/device-state) and MOSAICO_LOCAL_TOKEN it reads the device's state
 from the web app's shared copy instead of the board, and falls back to the board when the app is not running.
 """
 
@@ -48,7 +50,11 @@ VOICE = os.environ.get("MOSAICO_VOICE", "Samantha")
 OFF_AGENT = "mosaico-hackathon/0.1 (diet companion demo)"
 STATE_URL = os.environ.get("MOSAICO_STATE_URL", "").rstrip("/")   # http://127.0.0.1:3000/api/local/device-state
 SUMMARY_URL = os.environ.get("MOSAICO_SUMMARY_URL", "").rstrip("/")   # http://127.0.0.1:3000/api/local/summary
+ASK_URL = os.environ.get("MOSAICO_ASK_URL", "").rstrip("/")           # http://127.0.0.1:3000/api/local/ask
 LOCAL_TOKEN = os.environ.get("MOSAICO_LOCAL_TOKEN", "")
+HISTORY_TURNS = 4          # earlier exchanges sent along, so "log it" can follow "what is this"
+HISTORY_SECONDS = 300      # forgotten after this long without a turn
+HISTORY: list[tuple[float, str, str]] = []   # (when, role, text), in memory only
 AIM_SECONDS = 4   # time to point the camera at the food after asking
 BEEP = "beep.mp3"
 
@@ -211,6 +217,38 @@ def linked_member() -> str | None:
         return None
 
 
+def camera_words(view: dict | None) -> str | None:
+    """What the camera found, for the web app's model. Direct talk never logs a scan itself, and says so."""
+    if view is None:
+        return None
+    if view.get("kind") == "nothing":
+        return "The camera took a photo but found no barcode, no nutrition label and no food it could recognise."
+    return json.dumps(view, ensure_ascii=False) + " It was not logged."
+
+
+def ask_web(transcript: str, view: dict | None) -> str | None:
+    """The answer from the web app, as the member the device is linked to: it knows their day and can log food,
+    set the budget and undo. None when there is no such answer (not set up, not linked, or the app is down),
+    and the caller then answers without any member data."""
+    if not (ASK_URL and LOCAL_TOKEN):
+        return None
+    cutoff = time.time() - HISTORY_SECONDS
+    HISTORY[:] = [h for h in HISTORY if h[0] >= cutoff][-2 * HISTORY_TURNS:]
+    body = {"said": transcript, "history": [{"role": role, "text": text} for _, role, text in HISTORY]}
+    if (words := camera_words(view)) is not None:
+        body["camera"] = words
+    try:
+        _, data = call("POST", ASK_URL, json.dumps(body).encode(),
+                       {"Authorization": f"Bearer {LOCAL_TOKEN}", "Content-Type": "application/json"}, timeout=90)
+        say = json.loads(data).get("say")
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    if not say:
+        return None
+    HISTORY.extend([(time.time(), "user", transcript), (time.time(), "assistant", say)])
+    return say
+
+
 def handle_clip(path: str, folder: Path) -> None:
     started = time.monotonic()
     loader("Hearing you")
@@ -255,8 +293,12 @@ def handle_clip(path: str, folder: Path) -> None:
             loader("Thinking")
             if view is not None:
                 log(f"saw: {json.dumps(view, ensure_ascii=False)[:200]}")
-            reply = processor("/v1/ask", json.dumps({"system": SYSTEM, "prompt": build_prompt(transcript, view)}).encode(),
-                              "application/json", 90).get("text") or "Sorry, I have no answer."
+            reply = ask_web(transcript, view)
+            if reply is None:                     # nobody to answer as: a general answer, with no member data
+                reply = processor("/v1/ask", json.dumps({"system": SYSTEM, "prompt": build_prompt(transcript, view)}).encode(),
+                                  "application/json", 90).get("text") or "Sorry, I have no answer."
+            else:
+                kind += "+member"
         log(f"reply ({time.monotonic() - started:.0f} s, heard in {heard:.0f} s) [{kind}]: {'(not logged)' if private else reply}")
         device_say(f"{LAN}/{speak_file(reply, folder)}")
     except Exception as err:  # keep listening whatever one turn does
@@ -275,7 +317,8 @@ def main() -> None:
     log(f"talk: listening for taps on {DEVICE}; replies served on port {port}")
     # What this run can do, as key=value: the model panel (tools/model) reads the latest of these lines.
     log(f"features: inbox={'on' if inbox.ENABLED else 'off'} state={'web' if STATE_URL and LOCAL_TOKEN else 'board'} "
-        f"gate={'on' if inbox.OWNER and SUMMARY_URL and LOCAL_TOKEN else 'off'}")
+        f"gate={'on' if inbox.OWNER and SUMMARY_URL and LOCAL_TOKEN else 'off'} "
+        f"brain={'web' if ASK_URL and LOCAL_TOKEN else 'local'}")
 
     since, uptime, first = 0, None, True
     while True:

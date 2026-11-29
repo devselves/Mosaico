@@ -17,6 +17,9 @@ def main() -> None:
     assert "100 PLUS" in p and "'what is this'" in p
     assert "hold it closer" in talk.build_prompt("scan", {"kind": "nothing"})
     assert "camera" not in talk.build_prompt("hello", None)
+    assert talk.camera_words(None) is None and "It was not logged." in talk.camera_words({"kind": "product"})
+    assert "no barcode" in talk.camera_words({"kind": "nothing"})
+    assert talk.ask_web("hello", None) is None, "with no web app configured there is no member answer"
     print("talk: all checks passed")
 
 

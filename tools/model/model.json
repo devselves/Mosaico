@@ -49,6 +49,7 @@
     { "from": "TALK", "to": "BRD" },
     { "from": "TALK", "to": "INB", "if": ["talk.inbox=on"] },
     { "from": "TALK", "to": "WEBs", "if": ["talk.state=web"] },
+    { "from": "TALK", "to": "WEBd", "if": ["talk.brain=web", "link.set"] },
     { "from": "INB", "to": "SS" },
     { "from": "INB", "to": "PAN" },
     { "from": "UI", "to": "WEBd" },

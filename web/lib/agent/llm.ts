@@ -45,7 +45,7 @@ export function wantsCamera(text: string): boolean {
   );
 }
 
-type Message = { role?: unknown; content?: unknown };
+export type Message = { role?: unknown; content?: unknown };
 
 /** Plain text of a message whose content is a string or OpenAI-style parts. */
 export function textOf(content: unknown): string {
@@ -73,6 +73,45 @@ export function buildPrompt(context: string, messages: Message[], camera: string
   return parts.join('\n\n');
 }
 
+export type Turn = {
+  member: string;
+  messages: Message[];
+  /** What the device camera read, in words, or null when it was not used. */
+  camera: string | null;
+  /** Asked once the model has answered: may this turn change the member's data? */
+  mayAct: () => boolean;
+  system?: string;
+};
+
+/**
+ * One spoken turn for a member, wherever it comes from (the Agora call, or the device's own microphone):
+ * what the app knows about them and what the camera read go to the model, the actions it names are checked
+ * and done, and what is left is the sentence to speak. Null when the model gave no answer.
+ */
+export function createTurnAnswerer({ fetchImpl = fetch, now = () => new Date() }: { fetchImpl?: typeof fetch; now?: () => Date } = {}) {
+  const activitiesFor = createActivitySource({ fetchImpl });
+  return async function answerTurn({ member, messages, camera, mayAct, system = SYSTEM }: Turn): Promise<string | null> {
+    const processor = process.env.PROCESSOR_URL?.trim().replace(/\/+$/, '');
+    const token = process.env.PROCESSOR_TOKEN?.trim();
+    if (!processor || !token) throw new Error('PROCESSOR_URL and PROCESSOR_TOKEN must be set.');
+    const context = buildMemberContext(member, now(), await activitiesFor(member));
+    const res = await fetchImpl(`${processor}/v1/ask`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ system, prompt: buildPrompt(context, messages, camera) }),
+      signal: AbortSignal.timeout(ASK_TIMEOUT_MS),
+      cache: 'no-store',
+    });
+    const data = (await res.json()) as { text?: unknown };
+    if (!res.ok || typeof data.text !== 'string' || !data.text.trim()) return null;
+    const reply = parseReply(data.text);
+    // Changes are made only when the caller allows it, and never on top of a scan that already logged.
+    const scanLogged = camera?.includes('already added to their food log') ?? false;
+    const actions = mayAct() ? reply.actions.filter((a) => !(scanLogged && a.type === 'log_food')) : [];
+    return settle(member, { say: reply.say, actions }, now()).say || null;
+  };
+}
+
 type Deps = { fetchImpl?: typeof fetch; scan?: (request: Request) => Promise<Response>; now?: () => Date; wait?: (ms: number) => Promise<void> };
 
 export function createAgentLlmHandler({
@@ -82,7 +121,7 @@ export function createAgentLlmHandler({
   wait = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
 }: Deps = {}) {
   const runScan = scan ?? createScanHandler({ fetchImpl });
-  const activitiesFor = createActivitySource({ fetchImpl });
+  const answerTurn = createTurnAnswerer({ fetchImpl, now });
 
   const inWords = (v: { summary?: string; signals?: string[] }, logged: boolean) =>
     `${v.summary} ${(v.signals ?? []).join('; ')}. ${logged ? 'It was already added to their food log by this scan: do not log it again.' : 'It was not logged.'}`;
@@ -161,28 +200,12 @@ export function createAgentLlmHandler({
             controller.enqueue(chunk({ content: 'Let me take a look. ' }));
             camera = await lookThroughCamera(call.member, call.sessionId);
           }
-          const context = buildMemberContext(call.member, now(), await activitiesFor(call.member));
-          const res = await fetchImpl(`${processor}/v1/ask`, {
-            method: 'POST',
-            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-            body: JSON.stringify({ system: SYSTEM, prompt: buildPrompt(context, messages, camera) }),
-            signal: AbortSignal.timeout(ASK_TIMEOUT_MS),
-            cache: 'no-store',
-          });
-          const data = (await res.json()) as { text?: unknown };
-          if (res.ok && typeof data.text === 'string' && data.text.trim()) {
-            const reply = parseReply(data.text);
-            // Changes are made only for something they just said, once per turn, and never on top of a scan that logged.
-            // A turn is told apart by what was said and what came before it, since Agora may cap the history it sends.
-            const userTurns = messages.filter((m) => m.role === 'user').length;
-            const before = textOf([...messages].reverse().find((m) => m.role === 'assistant')?.content);
-            const mayAct = Boolean(said.trim()) && claimTurn(key, `${userTurns}:${before}:${said}`);
-            const scanLogged = camera?.includes('already added to their food log') ?? false;
-            const actions = mayAct ? reply.actions.filter((a) => !(scanLogged && a.type === 'log_food')) : [];
-            answer = settle(call.member, { say: reply.say, actions }, now()).say || 'Sorry, I could not think of an answer just now.';
-          } else {
-            answer = 'Sorry, I could not think of an answer just now.';
-          }
+          // A turn is told apart by what was said and what came before it, since Agora may cap the history it sends,
+          // so the same turn sent again changes nothing twice.
+          const userTurns = messages.filter((m) => m.role === 'user').length;
+          const before = textOf([...messages].reverse().find((m) => m.role === 'assistant')?.content);
+          const mayAct = () => Boolean(said.trim()) && claimTurn(key, `${userTurns}:${before}:${said}`);
+          answer = (await answerTurn({ member: call.member, messages, camera, mayAct })) ?? 'Sorry, I could not think of an answer just now.';
         } catch (error) {
           console.error('Agent LLM failed:', error instanceof Error ? error.message : error);
           answer = 'Sorry, I lost my train of thought. Please ask again.';

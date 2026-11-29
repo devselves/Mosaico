@@ -2,7 +2,7 @@ import { timingSafeEqual } from 'crypto';
 import { NextResponse } from 'next/server';
 import { isLoopback } from '@/lib/auth/session';
 import { saveDeviceActivity } from '@/lib/device/activity';
-import { readDeviceTwin } from '@/lib/device/client';
+import { readDeviceState, readDeviceTwin } from '@/lib/device/client';
 import { linkedMember } from '@/lib/device/link';
 import { buildProgress } from '@/lib/diet/progress';
 import { lastScan } from '@/lib/scan/pipeline';
@@ -17,17 +17,35 @@ import type { TwinState } from '@/lib/twin/types';
 
 const TWIN_TTL_MS = 3000; // a panel on a timer must not add another steady poller to the device
 
+/** The check every local route makes: this machine only, with MOSAICO_LOCAL_TOKEN. A response when refused. */
+export function refuseLocal(request: Request): NextResponse | null {
+  const json = (error: string, status: number) => NextResponse.json({ error }, { status, headers: { 'Cache-Control': 'no-store' } });
+  const token = process.env.MOSAICO_LOCAL_TOKEN?.trim();
+  if (!token) return json('MOSAICO_LOCAL_TOKEN is not set.', 503);
+  if (!isLoopback(request)) return json('Local only.', 403);
+  const given = Buffer.from((request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, ''));
+  const want = Buffer.from(token);
+  if (given.length !== want.length || !timingSafeEqual(given, want)) return json('Wrong token.', 401);
+  return null;
+}
+
+/** GET /api/local/device-state?since=N: the shared copy of the device's state, for direct talk on this Mac. */
+export async function deviceStateGET(request: Request) {
+  const refused = refuseLocal(request);
+  if (refused) return refused;
+  const since = new URL(request.url).searchParams.get('since') ?? '';
+  const state = await readDeviceState(/^\d{1,12}$/.test(since) ? Number(since) : 0);
+  if (!state) return NextResponse.json({ error: "The device didn't answer." }, { status: 502, headers: { 'Cache-Control': 'no-store' } });
+  return NextResponse.json(state, { headers: { 'Cache-Control': 'no-store' } });
+}
+
 export function createLocalSummaryHandler(fetchImpl: typeof fetch = fetch, now: () => Date = () => new Date()) {
   let cached: { at: number; twin: TwinState } | null = null;
   const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 
   return async function GET(request: Request) {
-    const token = process.env.MOSAICO_LOCAL_TOKEN?.trim();
-    if (!token) return json({ error: 'MOSAICO_LOCAL_TOKEN is not set.' }, 503);
-    if (!isLoopback(request)) return json({ error: 'Local only.' }, 403);
-    const given = Buffer.from((request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, ''));
-    const want = Buffer.from(token);
-    if (given.length !== want.length || !timingSafeEqual(given, want)) return json({ error: 'Wrong token.' }, 401);
+    const refused = refuseLocal(request);
+    if (refused) return refused;
 
     const t = now();
     if (!cached || t.getTime() - cached.at > TWIN_TTL_MS) {

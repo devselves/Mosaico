@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireSession } from '@/lib/auth/session';
 import { normalizeActivity } from '@/lib/device/activity';
+import { readSharedState } from '@/lib/device/poller';
 import { resolveMood } from '@/lib/twin/face';
 import { mockTwinState } from '@/lib/twin/mock';
 import {
@@ -94,17 +95,31 @@ export function normalizeDeviceState(
   };
 }
 
+/**
+ * The device's raw state. The app's own reads share one copy (lib/device/poller.ts) so the board is read
+ * once a second however many tabs are open; a caller that brings its own fetch (the checks) reads directly.
+ */
+async function readState(base: string, fetchImpl: typeof fetch, since = 0): Promise<unknown> {
+  if (fetchImpl === fetch) return readSharedState(base, since);
+  const res = await fetchImpl(`${base}${ROUTES.state.path}${since ? `?since=${since}` : ''}`, {
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+    cache: 'no-store',
+  });
+  return res.ok ? res.json() : null;
+}
+
+/** The device's state with the events after `since`, for local tools; null when it is not answering. */
+export async function readDeviceState(since = 0): Promise<unknown> {
+  const base = deviceBase();
+  return base ? readSharedState(base, since) : null;
+}
+
 /** The twin from the device, or null when it isn't configured or doesn't answer in time. */
 export async function readDeviceTwin(fetchImpl: typeof fetch = fetch, now = () => new Date()): Promise<TwinState | null> {
   const base = deviceBase();
   if (!base) return null;
   try {
-    const res = await fetchImpl(`${base}${ROUTES.state.path}`, {
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      cache: 'no-store',
-    });
-    if (!res.ok) return null;
-    const raw = (await res.json()) as { activity?: unknown } | null;
+    const raw = (await readState(base, fetchImpl)) as { activity?: unknown } | null;
     const parts = normalizeDeviceState(raw);
     if (!parts) return null;
     const activity = normalizeActivity(raw?.activity);
@@ -162,6 +177,12 @@ export function createDeviceHandlers(fetchImpl: typeof fetch = fetch) {
       // Only a numeric ?since= goes on to the device.
       const since = name === 'state' ? new URL(request.url).searchParams.get('since') : null;
       const query = since && /^\d{1,12}$/.test(since) ? `?since=${since}` : '';
+      if (name === 'state' && fetchImpl === fetch) {
+        // From the shared copy, not a read of the board per tab.
+        const state = await readSharedState(base, query ? Number(since) : 0);
+        if (!state) return NextResponse.json({ error: "The device didn't answer." }, { status: 502 });
+        return NextResponse.json(state, { headers: { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' } });
+      }
       const res = await fetchImpl(`${base}${route.path}${query}`, {
         method,
         body,

@@ -896,6 +896,56 @@ async function verifySignInRaceAndGates() {
   }
 }
 
+async function verifyDevicePoller() {
+  const { createPoller } = await import('../lib/device/poller');
+  let clock = 0;
+  let boardEvents: { seq: number; type: string }[] = [{ seq: 1, type: 'aimed' }, { seq: 2, type: 'voice' }];
+  let uptime = 100;
+  let down = false;
+  const urls: string[] = [];
+  const board = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    urls.push(url);
+    if (down) throw new Error('no answer');
+    const since = Number(new URL(url).searchParams.get('since') ?? 0);
+    const events = boardEvents.filter((e) => e.seq > since);
+    return Response.json({ uptime, face: { mood: 'calm' }, ...(events.length ? { events } : {}) });
+  }) as typeof fetch;
+  const poller = createPoller('http://device.test', board, { now: () => clock, pollMs: 3_600_000 });
+  try {
+    // Many readers at once make one read of the board, and each gets the events after its own `since`.
+    const [a, b, c] = await Promise.all([poller.read(), poller.read(1), poller.read(2)]);
+    assert(urls.length === 1, `readers at the same moment should share one read of the device, saw ${urls.length}`);
+    assert((a?.events as unknown[]).length === 2 && (b?.events as unknown[]).length === 1 && !('events' in c!), 'each reader should get the events after its own since');
+    await poller.read();
+    assert(urls.length === 1, 'a fresh copy should be served without reading the device again');
+
+    // A stale copy is refreshed, asking only for events not yet seen.
+    clock += 7000;
+    boardEvents = [...boardEvents, { seq: 3, type: 'aimed' }];
+    const later = await poller.read(2);
+    assert(urls[urls.length - 1].endsWith('?since=2'), 'the device should be asked only for events after the last one seen');
+    assert((later?.events as { seq: number }[])[0].seq === 3, 'a new event should reach a reader');
+
+    // No answer: the stale copy is not passed off as the device's state.
+    clock += 7000;
+    down = true;
+    assert((await poller.read()) === null, 'a device that stops answering should give no state');
+
+    // A restart starts the event numbers again; old events are dropped, new ones are read from the start.
+    down = false;
+    uptime = 5;
+    boardEvents = [{ seq: 1, type: 'voice' }];
+    await poller.read();
+    clock += 7000;
+    const fresh = await poller.read();
+    assert(urls[urls.length - 1].endsWith('/state'), 'after a restart the device should be read from the start');
+    assert((fresh?.events as { seq: number }[]).length === 1 && fresh?.uptime === 5, 'after a restart only the new events should be kept');
+  } finally {
+    poller.stop();
+  }
+}
+
 async function verifyDeviceProxy() {
   const { createDeviceHandlers, normalizeDeviceState, readDeviceTwin } = await import('../lib/device/client');
 
@@ -1959,6 +2009,7 @@ async function main() {
   await verifyDeviceVoiceBridge();
   await verifyTeamRoutes();
   await verifyDeviceProxy();
+  await verifyDevicePoller();
   await verifySignInRaceAndGates();
   await verifySignIn();
   await verifyFaceMoods();

@@ -15,6 +15,9 @@ the photo go to Anthropic through Claude Code; a barcode number goes to Open Foo
 
     MOSAICO_URL=http://<device> MOSAICO_LAN_URL=http://<this mac>:8791 \\
     PROCESSOR_URL=http://127.0.0.1:8787 PROCESSOR_TOKEN=... python3 server/talk.py
+
+With MOSAICO_STATE_URL (the web app's /api/local/device-state) and MOSAICO_LOCAL_TOKEN it reads the device's state
+from the web app's shared copy instead of the board, and falls back to the board when the app is not running.
 """
 
 from __future__ import annotations
@@ -43,6 +46,8 @@ PROCESSOR = os.environ.get("PROCESSOR_URL", "http://127.0.0.1:8787").rstrip("/")
 TOKEN = os.environ.get("PROCESSOR_TOKEN", "")
 VOICE = os.environ.get("MOSAICO_VOICE", "Samantha")
 OFF_AGENT = "mosaico-hackathon/0.1 (diet companion demo)"
+STATE_URL = os.environ.get("MOSAICO_STATE_URL", "").rstrip("/")   # http://127.0.0.1:3000/api/local/device-state
+LOCAL_TOKEN = os.environ.get("MOSAICO_LOCAL_TOKEN", "")
 AIM_SECONDS = 4   # time to point the camera at the food after asking
 BEEP = "beep.mp3"
 
@@ -174,6 +179,21 @@ def loader(label: str | None) -> None:
         pass
 
 
+def read_state(since: int) -> dict:
+    """The device's state and the events after `since`. From the web app's shared copy when it is running, so
+    the board is read once a second in all (it slows down with several readers); otherwise from the board."""
+    if STATE_URL and LOCAL_TOKEN:
+        try:
+            _, data = call("GET", f"{STATE_URL}?since={since}", headers={"Authorization": f"Bearer {LOCAL_TOKEN}"}, timeout=6)
+            return json.loads(data)
+        except urllib.error.HTTPError:
+            raise                               # the app is up and says the device is not answering: do not add a reader
+        except (urllib.error.URLError, OSError, ValueError):
+            pass                                # the app is not running: read the board ourselves
+    _, data = call("GET", f"{DEVICE}/api/lua/twin/state?since={since}", timeout=5)
+    return json.loads(data)
+
+
 def handle_clip(path: str, folder: Path) -> None:
     started = time.monotonic()
     loader("Hearing you")
@@ -236,8 +256,7 @@ def main() -> None:
     since, uptime, first = 0, None, True
     while True:
         try:
-            _, data = call("GET", f"{DEVICE}/api/lua/twin/state?since={since}", timeout=5)
-            state = json.loads(data)
+            state = read_state(since)
             if uptime is not None and state.get("uptime", 0) < uptime:
                 since = 0                       # the device restarted: its event numbers start again
             uptime = state.get("uptime", 0)

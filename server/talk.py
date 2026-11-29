@@ -35,6 +35,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import inbox
+
 DEVICE = os.environ.get("MOSAICO_URL", "").rstrip("/")
 LAN = os.environ.get("MOSAICO_LAN_URL", "").rstrip("/")
 PROCESSOR = os.environ.get("PROCESSOR_URL", "http://127.0.0.1:8787").rstrip("/")
@@ -178,9 +180,23 @@ def handle_clip(path: str, folder: Path) -> None:
     try:
         wav = fetch_file(path)
         transcript = (processor("/v1/audio", wav, "audio/wav").get("transcript") or "").strip()
-        print(f"heard: {transcript!r}", flush=True)
+        private = False
+        if not (inbox.ENABLED and inbox.route(transcript)):
+            print(f"heard: {transcript!r}", flush=True)
         if len(transcript) < 2:
             reply = "Sorry, I did not catch that. Please speak close to me."
+        elif inbox.ENABLED and inbox.route(transcript):
+            # The owner's notes or finances: nothing heard or answered is printed, only which one and how long.
+            kind, private = inbox.route(transcript), True
+            if kind == "vault":
+                loader("Checking notes")
+                with tempfile.NamedTemporaryFile(suffix=".wav") as clip:   # not in the folder served to the network
+                    clip.write(wav)
+                    clip.flush()
+                    reply = inbox.vault_answer(clip.name)
+            else:
+                loader("Checking money")
+                reply = inbox.finance_answer(transcript)
         else:
             view = None
             if wants_look(transcript):
@@ -200,7 +216,7 @@ def handle_clip(path: str, folder: Path) -> None:
                 print(f"saw: {json.dumps(view, ensure_ascii=False)[:200]}", flush=True)
             reply = processor("/v1/ask", json.dumps({"system": SYSTEM, "prompt": build_prompt(transcript, view)}).encode(),
                               "application/json", 90).get("text") or "Sorry, I have no answer."
-        print(f"reply ({time.monotonic() - started:.0f} s): {reply}", flush=True)
+        print(f"reply ({time.monotonic() - started:.0f} s): {'(' + kind + ', not logged)' if private else reply}", flush=True)
         device_say(f"{LAN}/{speak_file(reply, folder)}")
     except Exception as err:  # keep listening whatever one turn does
         print(f"turn failed: {type(err).__name__}: {err}", flush=True)

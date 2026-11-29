@@ -1,6 +1,8 @@
 """Personal inbox for direct talk (server/talk.py): the owner's saved notes and their finances, by voice.
 
-Off unless MOSAICO_INBOX=1, because the device has no login: whoever taps it hears the answer aloud.
+Off unless MOSAICO_INBOX=1, because the device has no login: whoever taps it hears the answer aloud. With
+MOSAICO_OWNER set it answers only while the device is linked to that member; that says who linked it, not who
+tapped it.
 Both sources are command-line tools on this Mac and both are only ever read:
 
   notes    -> `sekerinshotto voice <clip> --once` (its own speech model and Claude Code, read-only vault;
@@ -19,6 +21,10 @@ import re
 import subprocess
 
 ENABLED = os.environ.get("MOSAICO_INBOX") == "1"
+# The member these notes and finances belong to, as the web app names them. With it set, the inbox answers only
+# while the device is linked to that member (the web app's "Link to me"); with it empty there is no such check.
+OWNER = os.environ.get("MOSAICO_OWNER", "").strip()
+REFUSAL = "That is private. Link me to its owner first."
 SEKERIN = os.environ.get("SEKERIN_BIN", "sekerinshotto")
 PAN = os.environ.get("PAN_BIN", "pan")
 
@@ -33,6 +39,11 @@ FOOD = re.compile(r"\b(calories?|kcal|kalori)\b", re.I)
 DEBT = re.compile(r"\b(debts?|loans?|owe|installments?|hutang)\b", re.I)
 AFFORD = re.compile(r"\bafford\b", re.I)
 SWEEP = re.compile(r"\bsurplus\b", re.I)
+
+
+def allowed(linked: str | None) -> bool:
+    """Whether the inbox may answer, given who the device is linked to (None when unknown or nobody)."""
+    return not OWNER or linked == OWNER
 
 
 def route(transcript: str) -> str | None:

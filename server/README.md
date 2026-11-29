@@ -12,7 +12,7 @@ The local media processor: reads images and audio on this Mac with SekerinShotto
 | `tests/test_claimcheck.py`, `tests/claims_samples.json` | the checker with a fake model and a fake search; 5 sample texts for a live run |
 | `brain.py` | Claude through Claude Code on this Mac, no API key: `POST /v1/ask` (text) and `POST /v1/food-photo` (dish and kcal range from a photo) |
 | `talk.py` | talk to the Mosaico directly: tap, speak, it answers from its speaker (and looks through its camera when asked) |
-| `inbox.py`, `tests/test_inbox.py` | optional, off unless `MOSAICO_INBOX=1`: direct talk also answers from the owner's saved notes (`sekerinshotto voice`, read-only) and finances (a fixed list of read-only `pan` commands, sentence built locally). The device has no login, so whoever taps it hears the answer: turn it on only where that is acceptable. Nothing from either source is logged |
+| `inbox.py`, `tests/test_inbox.py` | optional, off unless `MOSAICO_INBOX=1`: direct talk also answers from the owner's saved notes (`sekerinshotto voice`, read-only) and finances (a fixed list of read-only `pan` commands, sentence built locally). The device has no login, so whoever taps it hears the answer: set `MOSAICO_OWNER` (the member's name in the web app) and `MOSAICO_SUMMARY_URL`, and it answers only while the device is linked to that member, refusing when the link cannot be read. Nothing from either source is logged |
 | `obsidian_notes.py` | writes the owner's food log as linked place and food notes into an Obsidian vault (`Mosaico/`), dry run unless `--commit` |
 | `tests/test_obsidian_notes.py` | dry run, write, idempotence, the person's own text kept, nothing outside `Mosaico/` touched |
 

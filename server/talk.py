@@ -47,6 +47,7 @@ TOKEN = os.environ.get("PROCESSOR_TOKEN", "")
 VOICE = os.environ.get("MOSAICO_VOICE", "Samantha")
 OFF_AGENT = "mosaico-hackathon/0.1 (diet companion demo)"
 STATE_URL = os.environ.get("MOSAICO_STATE_URL", "").rstrip("/")   # http://127.0.0.1:3000/api/local/device-state
+SUMMARY_URL = os.environ.get("MOSAICO_SUMMARY_URL", "").rstrip("/")   # http://127.0.0.1:3000/api/local/summary
 LOCAL_TOKEN = os.environ.get("MOSAICO_LOCAL_TOKEN", "")
 AIM_SECONDS = 4   # time to point the camera at the food after asking
 BEEP = "beep.mp3"
@@ -199,6 +200,17 @@ def read_state(since: int) -> dict:
     return json.loads(data)
 
 
+def linked_member() -> str | None:
+    """Who the device is linked to, from the web app; None when nobody, or when it cannot be asked."""
+    if not (SUMMARY_URL and LOCAL_TOKEN):
+        return None
+    try:
+        _, data = call("GET", SUMMARY_URL, headers={"Authorization": f"Bearer {LOCAL_TOKEN}"}, timeout=6)
+        return (json.loads(data).get("device") or {}).get("linkedTo") or None
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
 def handle_clip(path: str, folder: Path) -> None:
     started = time.monotonic()
     loader("Hearing you")
@@ -214,7 +226,9 @@ def handle_clip(path: str, folder: Path) -> None:
         elif inbox.ENABLED and inbox.route(transcript):
             # The owner's notes or finances: nothing heard or answered is printed, only which one and how long.
             kind, private = inbox.route(transcript), True
-            if kind == "vault":
+            if not inbox.allowed(linked_member() if inbox.OWNER else None):
+                kind, reply = "refused", inbox.REFUSAL      # not linked to the owner, or the link cannot be read
+            elif kind == "vault":
                 loader("Checking notes")
                 with tempfile.NamedTemporaryFile(suffix=".wav") as clip:   # not in the folder served to the network
                     clip.write(wav)
@@ -260,7 +274,8 @@ def main() -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log(f"talk: listening for taps on {DEVICE}; replies served on port {port}")
     # What this run can do, as key=value: the model panel (tools/model) reads the latest of these lines.
-    log(f"features: inbox={'on' if inbox.ENABLED else 'off'} state={'web' if STATE_URL and LOCAL_TOKEN else 'board'}")
+    log(f"features: inbox={'on' if inbox.ENABLED else 'off'} state={'web' if STATE_URL and LOCAL_TOKEN else 'board'} "
+        f"gate={'on' if inbox.OWNER and SUMMARY_URL and LOCAL_TOKEN else 'off'}")
 
     since, uptime, first = 0, None, True
     while True:

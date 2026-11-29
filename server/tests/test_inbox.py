@@ -40,6 +40,12 @@ def main() -> None:
     for said, want in ROUTES.items():
         assert inbox.route(said) == want, (said, inbox.route(said))
 
+    # The gate: with an owner named, only a device linked to them is answered; unknown is refused.
+    assert inbox.allowed(None) and inbox.allowed("anyone"), "with no owner named there is no check"
+    inbox.OWNER = "Owner Name"
+    assert inbox.allowed("Owner Name") and not inbox.allowed("Someone Else") and not inbox.allowed(None)
+    inbox.OWNER = ""
+
     spoken = inbox.parse_voice(VOICE)
     assert spoken == "The vault is in good order: ten items, all read cleanly. Shall I open the review queue?", spoken
     assert inbox.parse_voice("nothing useful") == ""

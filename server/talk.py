@@ -259,6 +259,8 @@ def main() -> None:
     server = http.server.ThreadingHTTPServer(("0.0.0.0", port), handler)   # replies only: random names, 5 kept
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log(f"talk: listening for taps on {DEVICE}; replies served on port {port}")
+    # What this run can do, as key=value: the model panel (tools/model) reads the latest of these lines.
+    log(f"features: inbox={'on' if inbox.ENABLED else 'off'} state={'web' if STATE_URL and LOCAL_TOKEN else 'board'}")
 
     since, uptime, first = 0, None, True
     while True:

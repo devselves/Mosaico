@@ -1,0 +1,76 @@
+"""Checks for tools/model/mosaico-model with a made-up config and log. Run: python3 tools/model/test_model.py"""
+import importlib.machinery
+import importlib.util
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+loader = importlib.machinery.SourceFileLoader("mosaico_model", str(HERE / "mosaico-model"))
+spec = importlib.util.spec_from_loader("mosaico_model", loader)
+model = importlib.util.module_from_spec(spec)
+loader.exec_module(model)
+
+CFG = {
+    "turns": {"window_days": 7, "min_turns": 20, "include_untimed": True},
+    "speech": {"warm_seconds": 2, "idle_minutes": [10]},
+    "board": {"service_rate_per_s": 3.0, "stall_seconds": 3.0},
+    "levels": ["public", "member", "owner"],
+    "resources": {"hw": "public", "DIET": "member", "VAULT": "owner"},
+    "nodes": {"A": {"reads": ["hw"]}, "B": {"reads": ["DIET"], "writes": ["DIET"]}, "C": {"reads": ["VAULT"]}},
+    "entries": {"TAP": {"clearance": "public", "clearance_if": {"fact": "gate=on", "then": "owner"}}, "UI": {"clearance": "member"}},
+    "candidates": {"x": {"cost_hours": 1}, "y": {"cost_hours": 2}, "z": {"cost_hours": 4}},
+    "capabilities": {"one": {"value": 8, "needs": ["x"]}, "two": {"value": 6, "needs": ["x", "y"]}, "three": {"value": 9, "needs": ["x", "y", "z"]}},
+}
+
+
+def main() -> None:
+    # Reachability and leaks.
+    edges = {("TAP", "A"), ("A", "C"), ("UI", "B")}
+    table = model.reach_table(CFG, edges)
+    assert table["TAP"] == {"hw": "r", "DIET": ".", "VAULT": "r"} and table["UI"]["DIET"] == "W", table
+    assert model.leaks(CFG, table, set()) == [("TAP", "VAULT")], "owner data on a public channel is a leak"
+    assert model.leaks(CFG, table, {"gate=on"}) == [], "the gate raises what the channel may carry"
+
+    # Shapley: a capability's value is split equally among the candidates it still needs.
+    phi, achieved, total = model.shapley(CFG, set())
+    assert abs(phi["x"] - (8 + 6 / 2 + 9 / 3)) < 1e-9 and abs(phi["y"] - (6 / 2 + 9 / 3)) < 1e-9 and abs(phi["z"] - 3) < 1e-9, phi
+    assert achieved == 0 and total == 23 and abs(sum(phi.values()) - 23) < 1e-9
+    phi, achieved, _ = model.shapley(CFG, {"x"})
+    assert achieved == 8 and "x" not in phi and abs(phi["y"] - (6 + 9 / 2)) < 1e-9, "a finished candidate leaves the ranking"
+
+    # Turns: rates, the expectation, and gaps from the time stamps; nothing that was said is kept.
+    log = Path(tempfile.mkdtemp()) / "talk.log"
+    log.write_text("\n".join([
+        "reply (10 s): an old line with no time or route",
+        "2026-01-01T10:00:00 features: inbox=on state=web",
+        "2026-01-01T10:00:20 reply (20 s, heard in 12 s) [general]: secret words",
+        "2026-01-01T10:01:00 reply (30 s, heard in 10 s) [food]: more words",
+        "2026-01-01T12:00:10 reply (10 s, heard in 8 s) [unheard]: sorry",
+    ]))
+    turns, features = model.read_turns(log)
+    assert features == {"inbox": "on", "state": "web"} and len(turns) == 4 and all("words" not in json.dumps(t) for t in turns)
+    now = model.datetime.fromisoformat("2026-01-01T12:01:00").timestamp()
+    stats = model.turn_stats(turns, CFG, now)
+    assert stats["n"] == 4 and stats["n_timed"] == 3 and abs(stats["E"] - (10 + 20 + 30 + 10) / 4) < 1e-9
+    assert stats["gaps"] == [10.0, 7140.0] and abs(stats["heard_mean"] - 10) < 1e-9, stats["gaps"]
+    case = model.speech_cases(stats, CFG)[0]
+    assert abs(case["miss"] - 2 / 3) < 1e-9, "the first turn and the one after two hours find the model unloaded"
+    assert abs(case["held"] - (10 + 600) / 7150) < 1e-9
+    assert abs(case["E"] - (stats["E"] - (10 - 2) * (1 / 3))) < 1e-9
+
+    # Board: cycle, rate against half the service rate, stalls.
+    polls = [{"at": 1000 * i, "ms": 400, "ok": True} for i in range(5)] + [{"at": 5000, "ms": 3500, "ok": False}]
+    b = model.board_stats({"polls": polls}, CFG)
+    assert abs(b["cycle"] - 1.0) < 1e-9 and b["stalls"] == 1 and b["budget"] == 1.5 and b["rate"] <= b["budget"]
+    assert model.board_stats({"polls": []}, CFG) is None
+
+    # ${NAME:-default} and ~ in the config.
+    expand = model.expander({"SET": "/x"})
+    assert expand("${SET}/a") == "/x/a" and expand("${UNSET:-/d}/a") == "/d/a" and expand("~/a") == str(Path.home() / "a")
+    print("model: all checks passed")
+
+
+if __name__ == "__main__":
+    main()

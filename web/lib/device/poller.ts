@@ -22,7 +22,13 @@ type DeviceEvent = { seq: number } & Raw;
 
 const isObj = (v: unknown): v is Raw => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** One read of the board: when it ended, how long it took, and whether it answered. */
+export type PollRecord = { at: number; ms: number; ok: boolean };
+const KEEP_POLLS = 120;
+
 export type Poller = {
+  /** The most recent reads of the board, oldest first, for the model panel (tools/model). */
+  stats(): { pollMs: number; polls: PollRecord[] };
   /** The latest state with the events after `since`, or null when the device is not answering. */
   read(since?: number): Promise<Raw | null>;
   stop(): void;
@@ -31,7 +37,7 @@ export type Poller = {
 export function createPoller(
   base: string,
   fetchImpl: typeof fetch = fetch,
-  { now = () => Date.now(), pollMs = POLL_MS }: { now?: () => number; pollMs?: number } = {},
+  { now = () => Date.now(), pollMs = POLL_MS, minGapMs = pollMs }: { now?: () => number; pollMs?: number; minGapMs?: number } = {},
 ): Poller {
   let latest: { at: number; state: Raw } | null = null;
   let events: DeviceEvent[] = [];
@@ -41,15 +47,27 @@ export function createPoller(
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inFlight: Promise<void> | null = null;
 
+  let polls: PollRecord[] = [];
+
+  let lastStart = -Infinity;
+
   async function pollOnce() {
+    const started = now();
+    lastStart = started;
+    const ok = await readBoard();
+    polls.push({ at: now(), ms: now() - started, ok });
+    if (polls.length > KEEP_POLLS) polls = polls.slice(-KEEP_POLLS);
+  }
+
+  async function readBoard(): Promise<boolean> {
     try {
       const res = await fetchImpl(`${base}/api/lua/twin/state${lastSeq ? `?since=${lastSeq}` : ''}`, {
         signal: AbortSignal.timeout(TIMEOUT_MS),
         cache: 'no-store',
       });
-      if (!res.ok) return;
+      if (!res.ok) return false;
       const raw: unknown = await res.json();
-      if (!isObj(raw)) return;
+      if (!isObj(raw)) return false;
       const up = typeof raw.uptime === 'number' ? raw.uptime : null;
       if (up !== null && uptime !== null && up < uptime) {
         // The device restarted: its event numbers start again, so what was kept no longer lines up.
@@ -68,8 +86,9 @@ export function createPoller(
       uptime = up;
       const { events: _dropped, ...state } = raw;
       latest = { at: now(), state };
+      return true;
     } catch {
-      // No answer this time; the copy goes stale by itself.
+      return false; // no answer this time; the copy goes stale by itself
     }
   }
 
@@ -93,12 +112,16 @@ export function createPoller(
   return {
     async read(since = 0) {
       lastAsked = now();
-      if (!latest || now() - latest.at > STALE_MS) await poll(); // first reader, or back after a pause
+      // First reader, or back after a pause. Never more often than the timer would: a board that is off
+      // fails at once, and without this every reader's request would become a request to the board.
+      const stale = !latest || now() - latest.at > STALE_MS;
+      if (stale && (inFlight || now() - lastStart >= minGapMs)) await poll();
       schedule();
       if (!latest || now() - latest.at > STALE_MS) return null;
       const after = events.filter((e) => e.seq > since);
       return after.length ? { ...latest.state, events: after } : { ...latest.state };
     },
+    stats: () => ({ pollMs, polls: [...polls] }),
     stop() {
       if (timer) clearTimeout(timer);
       timer = null;
@@ -116,4 +139,9 @@ export function readSharedState(base: string, since = 0): Promise<Raw | null> {
     shared.__mosaicoPoller = { base, poller: createPoller(base) };
   }
   return shared.__mosaicoPoller.poller.read(since);
+}
+
+/** The shared poller's recent reads, or none when nothing has read the device yet. */
+export function sharedPollerStats(): { pollMs: number; polls: PollRecord[] } | null {
+  return shared.__mosaicoPoller?.poller.stats() ?? null;
 }

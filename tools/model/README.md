@@ -1,0 +1,38 @@
+# Mosaico model panel
+
+One screen that recomputes the model of the system from live readings: how long a turn takes, how the board
+is being read, what leaks, what can reach what, and what to build next.
+
+```
+ln -sf "$PWD/tools/model/mosaico-model" ~/.local/bin/mosaico-model
+panvim new mosaico-model --render 'mosaico-model > "$PANVIM_OUT"' --title 'Mosaico model' --interval 15 --size 90%x90% --commit
+panvim popup mosaico-model
+```
+
+Nothing about the system is written in the program. It reads `model.json`: `$MOSAICO_MODEL`, else
+`~/.config/mosaico/model.json`, else the one in this folder. Copy it there to keep your own values.
+
+| In `model.json` | Means |
+|---|---|
+| `sources` | where the direct-talk log, the history file and the web app are (`${NAME:-default}` reads the environment) |
+| `turns`, `speech`, `board` | the window, the smallest sample to trust, the warm speech time, idle times to compare, the board's service rate |
+| `levels`, `resources` | the order of sensitivity and each resource's level |
+| `nodes` | each service: how to check it is up (`process`, `tcp`, `web`, `command`, `fact`) and what it reads and writes |
+| `entries` | where a request comes in, and the highest level its output may carry |
+| `edges` | who can call whom, with the facts that must hold (`talk.inbox=on`, `env.NAME`) |
+| `candidates`, `capabilities` | what could be built, its cost, the fact that marks it done, and the value of what it enables |
+
+| Section | Formula | Reads |
+|---|---|---|
+| TURNS | `E[L] = sum p_r * L_r` | the direct-talk log: time, duration and route of each turn, never the words |
+| SPEECH | `t = warm + (cold - warm) * P_miss(idle)` | gaps between turns in the same log |
+| BOARD | `rate = 1 / cycle <= service rate / 2` | `GET /api/local/poller` |
+| SAFETY | `V` = flows where a resource's level is above the entry's | the graph, the link state, direct talk's `features:` line |
+| REACH | Boolean closure of the active edges | the probes |
+| NEXT | Shapley value of each open candidate, per hour | `candidates`, `capabilities` |
+| CHANGE | today against the last earlier day saved | the history file (one line a day) |
+
+Facts come from three places: the latest `features:` line direct talk logs when it starts (`talk.<key>=<value>`),
+environment names that are set (`env.<NAME>`, the value is never read into the output), and the web app's
+summary (`board.online`, `link.set`). The values and costs are opinions: the panel recomputes from them but
+nothing measures them.

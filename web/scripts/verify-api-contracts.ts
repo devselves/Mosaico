@@ -911,7 +911,7 @@ async function verifyDevicePoller() {
     const events = boardEvents.filter((e) => e.seq > since);
     return Response.json({ uptime, face: { mood: 'calm' }, ...(events.length ? { events } : {}) });
   }) as typeof fetch;
-  const poller = createPoller('http://device.test', board, { now: () => clock, pollMs: 3_600_000 });
+  const poller = createPoller('http://device.test', board, { now: () => clock, pollMs: 3_600_000, minGapMs: 1000 });
   try {
     // Many readers at once make one read of the board, and each gets the events after its own `since`.
     const [a, b, c] = await Promise.all([poller.read(), poller.read(1), poller.read(2)]);
@@ -931,11 +931,18 @@ async function verifyDevicePoller() {
     clock += 7000;
     down = true;
     assert((await poller.read()) === null, 'a device that stops answering should give no state');
+    const failedReads = urls.length;
+    for (let i = 0; i < 5; i++) await poller.read();
+    assert(urls.length === failedReads, 'readers must not each retry a device that is off: one try per second at most');
+    clock += 1000;
+    await poller.read();
+    assert(urls.length === failedReads + 1, 'a device that is off should be tried again after a second');
 
     // A restart starts the event numbers again; old events are dropped, new ones are read from the start.
     down = false;
     uptime = 5;
     boardEvents = [{ seq: 1, type: 'voice' }];
+    clock += 1000;
     await poller.read();
     clock += 7000;
     const fresh = await poller.read();

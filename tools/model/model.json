@@ -1,0 +1,84 @@
+{
+  "about": "The Mosaico model: what can reach what, how long a turn takes, what leaks, what to build next. Everything the panel computes comes from this file and from live readings; edit a value here and the panel recomputes. Copy it to ~/.config/mosaico/model.json (or point MOSAICO_MODEL at a copy) to keep your own values out of the repository.",
+
+  "sources": {
+    "env_file": "web/.env.local",
+    "talk_log": "${MOSAICO_TALK_LOG:-~/Library/Logs/mosaico/talk.log}",
+    "history": "${MOSAICO_MODEL_HISTORY:-~/Library/Logs/mosaico/model-history.jsonl}",
+    "web": "${MOSAICO_WEB:-http://127.0.0.1:3000}",
+    "web_token_env": "MOSAICO_LOCAL_TOKEN"
+  },
+
+  "turns": { "window_days": 7, "min_turns": 20, "include_untimed": true },
+  "speech": { "warm_seconds": 1.8, "idle_minutes": [5, 10, 30] },
+  "board": { "service_rate_per_s": 3.0, "stall_seconds": 3.0 },
+
+  "levels": ["public", "member", "owner"],
+  "safety": { "unknown_without_fact_prefix": "talk." },
+
+  "resources": {
+    "hw": "public", "MODEL": "public",
+    "DIET": "member", "LINK": "member", "TEAM": "member", "ID": "member", "BLE": "member",
+    "VAULT": "owner", "LEDGER": "owner"
+  },
+
+  "nodes": {
+    "TALK":  { "probe": { "process": "server/talk.py" } },
+    "INB":   { "probe": { "process": "server/talk.py" } },
+    "PROC":  { "probe": { "tcp": "${PROCESSOR_URL}" }, "reads": ["MODEL"] },
+    "WEBs":  { "probe": { "web": "/api/local/poller" } },
+    "WEBr":  { "probe": { "web": "/api/local/summary" }, "reads": ["DIET", "LINK"] },
+    "WEBd":  { "probe": { "web": "/api/local/summary" }, "reads": ["DIET", "LINK"], "writes": ["DIET", "LINK"] },
+    "BRD":   { "probe": { "fact": "board.online" }, "reads": ["hw"] },
+    "DEV":   { "reads": ["TEAM", "ID"] },
+    "SS":    { "probe": { "command": "${SEKERIN_BIN:-sekerinshotto}" }, "reads": ["VAULT"] },
+    "PAN":   { "probe": { "command": "${PAN_BIN:-pan}" }, "reads": ["LEDGER"] },
+    "RADAR": { "probe": { "command": "radar-popup" }, "reads": ["BLE"] }
+  },
+
+  "entries": {
+    "TAP": { "label": "tap the board", "clearance": "public", "clearance_if": { "fact": "talk.gate=on", "then": "owner" } },
+    "UI":  { "label": "browser", "clearance": "member" },
+    "PV":  { "label": "panvim panel", "clearance": "owner" },
+    "AGO": { "label": "Agora call", "clearance": "member" }
+  },
+
+  "edges": [
+    { "from": "TAP", "to": "TALK" },
+    { "from": "TALK", "to": "PROC" },
+    { "from": "TALK", "to": "BRD" },
+    { "from": "TALK", "to": "INB", "if": ["talk.inbox=on"] },
+    { "from": "TALK", "to": "WEBs", "if": ["talk.state=web"] },
+    { "from": "INB", "to": "SS" },
+    { "from": "INB", "to": "PAN" },
+    { "from": "UI", "to": "WEBd" },
+    { "from": "UI", "to": "WEBs" },
+    { "from": "PV", "to": "WEBr" },
+    { "from": "PV", "to": "WEBs" },
+    { "from": "WEBr", "to": "WEBs" },
+    { "from": "WEBs", "to": "BRD" },
+    { "from": "WEBd", "to": "BRD" },
+    { "from": "WEBd", "to": "PROC" },
+    { "from": "WEBd", "to": "DEV" },
+    { "from": "AGO", "to": "WEBd", "if": ["env.MOSAICO_PUBLIC_URL"] }
+  ],
+
+  "candidates": {
+    "gate":   { "label": "gate owner data on the link", "cost_hours": 1, "done_if": "talk.gate=on" },
+    "merge":  { "label": "direct talk through the web app", "cost_hours": 4, "done_if": "talk.brain=web", "adds": [["TALK", "WEBd"]] },
+    "team":   { "label": "devself-team by voice", "cost_hours": 3, "done_if": "talk.team=on" },
+    "inweb":  { "label": "notes + finance in the browser", "cost_hours": 3, "done_if": "web.inbox=on", "adds": [["WEBd", "INB"]] },
+    "radar":  { "label": "radar feed to the board", "cost_hours": 3, "done_if": "web.radar=on", "adds": [["WEBd", "RADAR"]] },
+    "writes": { "label": "writes to vault and ledger", "cost_hours": 8, "done_if": "talk.writes=on" }
+  },
+
+  "capabilities": {
+    "diet by tap":              { "value": 9, "needs": ["merge"] },
+    "team by tap":              { "value": 5, "needs": ["merge", "team"] },
+    "notes + finance in browser": { "value": 4, "needs": ["inweb"] },
+    "owner data gated":         { "value": 8, "needs": ["gate"] },
+    "radar on board":           { "value": 4, "needs": ["radar"] },
+    "capture + log spend":      { "value": 6, "needs": ["gate", "writes"] },
+    "per-member spaces":        { "value": 7, "needs": ["merge", "team", "gate"] }
+  }
+}

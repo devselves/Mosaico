@@ -4,6 +4,7 @@ import { isLoopback } from '@/lib/auth/session';
 import { saveDeviceActivity } from '@/lib/device/activity';
 import { readDeviceState, readDeviceTwin } from '@/lib/device/client';
 import { linkedMember } from '@/lib/device/link';
+import { sharedPollerStats } from '@/lib/device/poller';
 import { buildProgress } from '@/lib/diet/progress';
 import { lastScan } from '@/lib/scan/pipeline';
 import { mockTwinState } from '@/lib/twin/mock';
@@ -27,6 +28,13 @@ export function refuseLocal(request: Request): NextResponse | null {
   const want = Buffer.from(token);
   if (given.length !== want.length || !timingSafeEqual(given, want)) return json('Wrong token.', 401);
   return null;
+}
+
+/** GET /api/local/poller: how the reads of the board have gone lately (times only), for the model panel. */
+export function pollerGET(request: Request) {
+  const refused = refuseLocal(request);
+  if (refused) return refused;
+  return NextResponse.json(sharedPollerStats() ?? { pollMs: null, polls: [] }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 /** GET /api/local/device-state?since=N: the shared copy of the device's state, for direct talk on this Mac. */

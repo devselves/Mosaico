@@ -15,7 +15,8 @@ Nothing about the system is written in the program. It reads `model.json`: `$MOS
 | In `model.json` | Means |
 |---|---|
 | `sources` | where the direct-talk log, the history file and the web app are (`${NAME:-default}` reads the environment) |
-| `turns`, `speech`, `board` | the window, the smallest sample to trust, the warm speech time, idle times to compare, the board's service rate |
+| `turns`, `speech`, `board` | the window, the smallest sample to trust, the line that starts a session, the route that means "not heard", the warm speech time, idle times to compare, the board's service rate |
+| `uncertainty` | the width of the ranges, how many draws make them, and the seed (so the panel does not flicker) |
 | `levels`, `resources` | the order of sensitivity and each resource's level |
 | `nodes` | each service: how to check it is up (`process`, `tcp`, `web`, `command`, `fact`) and what it reads and writes |
 | `entries` | where a request comes in, and the highest level its output may carry |
@@ -24,7 +25,8 @@ Nothing about the system is written in the program. It reads `model.json`: `$MOS
 
 | Section | Formula | Reads |
 |---|---|---|
-| TURNS | `E[L] = sum p_r * L_r` | the direct-talk log: time, duration and route of each turn, never the words |
+| TURNS | `E[L] = sum p_r * L_r`; sd of every turn (between + within routes); each `p_r` from a Dirichlet(1 + n) posterior; the range of `E[L]` from resampling whole sessions | the direct-talk log: time, duration, route and session of each turn, never the words |
+| RETRY | `E[T] = E[L \| heard] + r / (1 - q) * L_unheard`, with `r = P(unheard \| heard before)` and `q = P(unheard \| unheard before)` inside a session | the same log |
 | SPEECH | `t = warm + (cold - warm) * P_miss(idle)` | gaps between turns in the same log |
 | BOARD | `rate = 1 / cycle <= service rate / 2` | `GET /api/local/poller` |
 | SAFETY | `V` = flows where a resource's level is above the entry's | the graph, the link state, direct talk's `features:` line |

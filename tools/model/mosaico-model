@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import random
 import re
 import shutil
 import socket
@@ -70,17 +71,23 @@ def web_get(base: str, path: str, token: str) -> dict | None:
         return None
 
 
-def read_turns(log: Path) -> tuple[list[dict], dict[str, str]]:
-    """Every answered turn in the log as {at, total, heard, route}, and the latest features line as a dict."""
+def read_turns(log: Path, marker: str | None = None) -> tuple[list[dict], dict[str, str]]:
+    """Every answered turn in the log as {at, total, heard, route, session, setup}, and the latest features line.
+
+    A session is the run of turns between two starts of direct talk (a features line, or a line matching the
+    marker); setup is the features line the turn ran under, so turns from before a change can be told apart."""
     turns: list[dict] = []
     features: dict[str, str] = {}
-    saw = False
+    saw, session, setup = False, 0, None
     if not log.is_file():
         return turns, features
     for line in log.read_text(errors="replace").splitlines():
         feat = FEATURES.match(line)
-        if feat:
-            features = dict(pair.split("=", 1) for pair in feat.group(1).split() if "=" in pair)
+        if feat or (marker and re.search(marker, line)):
+            session += 1
+            if feat:
+                features = dict(pair.split("=", 1) for pair in feat.group(1).split() if "=" in pair)
+                setup = " ".join(sorted(feat.group(1).split()))
             continue
         if re.match(r"^(?:\S+ )?saw:", line):
             saw = True
@@ -93,9 +100,15 @@ def read_turns(log: Path) -> tuple[list[dict], dict[str, str]]:
             legacy = re.match(r"\((\w+), not logged\)", text)
             route = legacy.group(1) if legacy else "food" if saw else "unheard" if "did not catch" in text else "general"
         turns.append({"at": datetime.fromisoformat(stamp).timestamp() if stamp else None, "total": int(total),
-                      "heard": int(heard) if heard else None, "route": route})
+                      "heard": int(heard) if heard else None, "route": route, "session": session, "setup": setup})
         saw = False
     return turns, features
+
+
+def central(sample: list[float], level: float) -> tuple[float, float]:
+    """The central `level` range of a sample."""
+    xs, tail = sorted(sample), (1 - level) / 2
+    return xs[int(tail * (len(xs) - 1))], xs[round((1 - tail) * (len(xs) - 1))]
 
 
 def probe(spec: dict | None, expand, web: str, token: str, facts: set[str]) -> bool | None:
@@ -159,22 +172,67 @@ def leaks(cfg: dict, table: dict, facts: set[str]) -> list[tuple[str, str]]:
     return out
 
 
-def turn_stats(turns: list[dict], cfg: dict, now: float) -> dict:
+def turn_stats(turns: list[dict], cfg: dict, now: float, setup: str | None = None) -> dict:
+    """Rates, times and their ranges over the window; `setup` is the features line now in force."""
     window = cfg["turns"]["window_days"] * 86400
     used = [t for t in turns if (t["at"] is None and cfg["turns"]["include_untimed"]) or (t["at"] and now - t["at"] <= window)]
     n = len(used)
     if not n:
         return {"n": 0}
+    unc, retry = cfg["uncertainty"], cfg["turns"]["retry_route"]
+    rng = random.Random(unc["seed"])
     routes = sorted({t["route"] for t in used})
-    p = {r: sum(t["route"] == r for t in used) / n for r in routes}
-    mean = {r: sum(t["total"] for t in used if t["route"] == r) / sum(t["route"] == r for t in used) for r in routes}
+    count = {r: sum(t["route"] == r for t in used) for r in routes}
+    p = {r: count[r] / n for r in routes}
+    mean = {r: sum(t["total"] for t in used if t["route"] == r) / count[r] for r in routes}
     expected = sum(p[r] * mean[r] for r in routes)
-    var = sum(p[r] * (mean[r] - expected) ** 2 for r in routes)
+    # Var[L] = between routes + within routes; the sd is of the whole, the share says how much the route explains.
+    total_var = sum((t["total"] - expected) ** 2 for t in used) / n
+    between = sum(p[r] * (mean[r] - expected) ** 2 for r in routes)
+    # Each route's rate: Dirichlet(1 + count) posterior, whose marginal is Beta(1 + n_r, k + n - 1 - n_r).
+    k = len(routes)
+    p_range = {r: central([rng.betavariate(1 + count[r], k + n - 1 - count[r]) for _ in range(unc["draws"])], unc["level"])
+               for r in routes}
+    # Turns in one session are not independent, so E[L]'s range comes from resampling whole sessions.
+    sessions: dict[int, list[dict]] = {}
+    for t in used:
+        sessions.setdefault(t["session"], []).append(t)
+    groups = list(sessions.values())
+    E_range = None
+    if len(groups) > 1:
+        draws = []
+        for _ in range(unc["draws"]):
+            pick = [t["total"] for _ in groups for t in rng.choice(groups)]
+            draws.append(sum(pick) / len(pick))
+        E_range = central(draws, unc["level"])
+    # Retries as a two-state chain inside each session: r = P(retry route | heard before), q = P(again | retry before).
+    from_heard = to_retry = from_retry = again = runs = 0
+    for group in groups:
+        for i, t in enumerate(group):
+            was = group[i - 1]["route"] == retry if i else None
+            if was is True:
+                from_retry += 1
+                again += t["route"] == retry
+            elif was is False:
+                from_heard += 1
+                to_retry += t["route"] == retry
+            runs += t["route"] == retry and was is not True
+    useful = [t["total"] for t in used if t["route"] != retry]
+    lost = [t["total"] for t in used if t["route"] == retry]
+    chain = {"runs": runs, "from_heard": from_heard, "from_retry": from_retry}
+    if useful and lost and from_heard and from_retry:
+        r, q = to_retry / from_heard, again / from_retry
+        Lh, Lu = sum(useful) / len(useful), sum(lost) / len(lost)
+        chain |= {"r": r, "q": q, "useful": Lh, "lost": Lu, "T": Lh + r / (1 - q) * Lu if q < 1 else math.inf}
     timed = sorted((t for t in used if t["at"]), key=lambda t: t["at"])
     gaps = [max(0.0, (b["at"] - b["total"]) - a["at"]) for a, b in zip(timed, timed[1:])]
     heard = [t["heard"] for t in timed if t["heard"] is not None]
-    return {"n": n, "n_timed": len(timed), "p": p, "mean": mean, "E": expected, "sd": math.sqrt(var),
-            "unheard": p.get("unheard", 0.0), "gaps": gaps, "heard_mean": sum(heard) / len(heard) if heard else None}
+    latest = max((t["at"] for t in timed), default=None)
+    return {"n": n, "n_timed": len(timed), "p": p, "p_range": p_range, "mean": mean, "E": expected, "E_range": E_range,
+            "sd": math.sqrt(total_var), "explained": between / total_var if total_var else 1.0, "sessions": len(groups),
+            "unheard": p.get(retry, 0.0), "chain": chain, "gaps": gaps,
+            "heard_mean": sum(heard) / len(heard) if heard else None, "last_at": latest,
+            "n_setup": sum(t["setup"] == setup for t in used) if setup else None}
 
 
 def speech_cases(stats: dict, cfg: dict) -> list[dict]:
@@ -250,7 +308,8 @@ def compute() -> dict:
     web, token = expand(src["web"]), env.get(src["web_token_env"], "")
     now = time.time()
 
-    turns, features = read_turns(Path(expand(src["talk_log"])))
+    turns, features = read_turns(Path(expand(src["talk_log"])), cfg["turns"].get("session_marker"))
+    setup = " ".join(sorted(f"{k}={v}" for k, v in features.items())) or None
     summary = web_get(web, "/api/local/summary", token)
     poller = web_get(web, "/api/local/poller", token)
 
@@ -269,7 +328,7 @@ def compute() -> dict:
     done = {name for name, c in cfg["candidates"].items() if c.get("done_if") in facts}
     planned = active | {tuple(pair) for name, c in cfg["candidates"].items() if name not in done for pair in c.get("adds", [])}
     phi, achieved, total = shapley(cfg, done)
-    stats = turn_stats(turns, cfg, now)
+    stats = turn_stats(turns, cfg, now, setup)
     found = leaks(cfg, table, facts)
     board = board_stats(poller, cfg)
 
@@ -294,14 +353,30 @@ def render(m: dict) -> list[str]:
     add(f"MOSAICO MODEL   {time.strftime('%Y-%m-%d %H:%M:%S')}   config {m['config']}")
     add("")
 
-    add(f"TURNS   last {cfg['turns']['window_days']} d   n={t.get('n', 0)}" + (f"   ({t['n_timed']} timed)" if t.get("n") else ""))
+    pct = f"{cfg['uncertainty']['level'] * 100:.0f}%"
+    head = f"TURNS   last {cfg['turns']['window_days']} d   n={t.get('n', 0)}"
+    if t.get("n"):
+        head += f"   ({t['n_timed']} timed)   sessions {t['sessions']}"
+        if t["n_setup"] is not None:
+            head += f"   {t['n_setup']} under the current setup"
+    add(head)
     if not t.get("n"):
         add("  no turns in the log yet")
     else:
         note = f"   LOW SAMPLE (< {low})" if t["n"] < low else ""
-        add(f"  E[L] = {t['E']:.1f} s   sd {t['sd']:.1f}   not heard {t['unheard'] * 100:.0f}%{note}")
+        span = f"   {pct} {t['E_range'][0]:.1f}-{t['E_range'][1]:.1f} (by session)" if t["E_range"] else ""
+        add(f"  E[L] = {t['E']:.1f} s{span}   sd {t['sd']:.1f} (route explains {t['explained'] * 100:.0f}%){note}")
         add("  E[L] = " + " + ".join(f"{t['p'][r]:.2f}*{t['mean'][r]:.0f}" for r in t["p"]))
-        add("  " + "   ".join(f"{r} {t['p'][r]:.2f} ({t['mean'][r]:.0f} s)" for r in sorted(t["p"], key=lambda r: -t["p"][r])))
+        add("  " + "   ".join(f"{r} {t['p'][r]:.2f} [{t['p_range'][r][0]:.2f}-{t['p_range'][r][1]:.2f}] ({t['mean'][r]:.0f} s)"
+                           for r in sorted(t["p"], key=lambda r: -t["p"][r])))
+        c, retry = t["chain"], cfg["turns"]["retry_route"]
+        if "r" in c:
+            few = f"   LOW SAMPLE ({c['runs']} runs < {cfg['turns']['min_runs']})" if c["runs"] < cfg["turns"]["min_runs"] else ""
+            add(f"  RETRY   P({retry} | heard before) r = {c['r']:.2f}   P({retry} | {retry} before) q = {c['q']:.2f}   runs {c['runs']}{few}")
+            T = "never recovers in this sample" if math.isinf(c["T"]) else f"{c['T']:.1f} s"
+            add(f"  E[T to a useful answer] = {c['useful']:.1f} + {c['r']:.2f}/(1-{c['q']:.2f}) * {c['lost']:.1f} = {T}")
+        else:
+            add(f"  RETRY   not enough consecutive turns to tell whether {retry} comes in runs")
     add("")
 
     add("SPEECH   t = warm + (cold - warm) * P_miss")

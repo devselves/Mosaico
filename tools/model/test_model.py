@@ -13,7 +13,9 @@ model = importlib.util.module_from_spec(spec)
 loader.exec_module(model)
 
 CFG = {
-    "turns": {"window_days": 7, "min_turns": 20, "include_untimed": True},
+    "turns": {"window_days": 7, "min_turns": 20, "include_untimed": True, "session_marker": "listening", "retry_route": "unheard",
+              "min_runs": 5},
+    "uncertainty": {"level": 0.95, "draws": 500, "seed": 1},
     "speech": {"warm_seconds": 2, "idle_minutes": [10]},
     "board": {"service_rate_per_s": 3.0, "stall_seconds": 3.0},
     "levels": ["public", "member", "owner"],
@@ -59,6 +61,25 @@ def main() -> None:
     assert abs(case["miss"] - 2 / 3) < 1e-9, "the first turn and the one after two hours find the model unloaded"
     assert abs(case["held"] - (10 + 600) / 7150) < 1e-9
     assert abs(case["E"] - (stats["E"] - (10 - 2) * (1 / 3))) < 1e-9
+
+    # Sessions, the whole spread, ranges, and retries as a two-state chain inside each session.
+    log.write_text("\n".join([
+        "talk: listening", "reply (10 s) [general]: a", "reply (20 s) [general]: b", "reply (6 s) [unheard]: c",
+        "reply (6 s) [unheard]: d", "reply (30 s) [general]: e",
+        "talk: listening", "reply (10 s) [general]: f", "reply (6 s) [unheard]: g", "reply (20 s) [general]: h",
+    ]))
+    turns, _ = model.read_turns(log, "listening")
+    assert [t["session"] for t in turns] == [1] * 5 + [2] * 3
+    stats = model.turn_stats(turns, CFG, now)
+    totals = [10, 20, 6, 6, 30, 10, 6, 20]
+    mean = sum(totals) / 8
+    assert abs(stats["sd"] - (sum((x - mean) ** 2 for x in totals) / 8) ** 0.5) < 1e-9, "the sd is of every turn, not of route means"
+    assert 0 < stats["explained"] < 1 and stats["sessions"] == 2 and stats["E_range"][0] <= stats["E"] <= stats["E_range"][1]
+    lo, hi = stats["p_range"]["unheard"]
+    assert lo < 3 / 8 < hi
+    c = stats["chain"]   # heard->x: g->g, g->u, g->u, u... (session 1: g g u u g; session 2: g u g)
+    assert (c["runs"], c["from_heard"], c["from_retry"]) == (2, 3, 3) and abs(c["r"] - 2 / 3) < 1e-9 and abs(c["q"] - 1 / 3) < 1e-9, c
+    assert abs(c["T"] - (18 + (2 / 3) / (2 / 3) * 6)) < 1e-9, "useful turns average 18 s, lost ones 6 s"
 
     # Board: cycle, rate against half the service rate, stalls.
     polls = [{"at": 1000 * i, "ms": 400, "ok": True} for i in range(5)] + [{"at": 5000, "ms": 3500, "ok": False}]

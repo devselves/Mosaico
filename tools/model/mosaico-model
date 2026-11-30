@@ -4,7 +4,8 @@
 Nothing about the system is written in this file. The graph, the labels, the values, the costs, the thresholds
 and where to read from all come from a config (model.json): $MOSAICO_MODEL, else ~/.config/mosaico/model.json,
 else the model.json beside this file. Live readings come from the direct-talk log (times and routes only, never
-what was said) and from the web app's local routes on this Mac. It adds no load to the board.
+what was said) and from the web app's local routes on this Mac. It reads nothing from the board; only when the web app
+says the board is not answering does it try one TCP connect to it, to tell why.
 
     mosaico-model            the panel
     mosaico-model --json     the same numbers as JSON
@@ -113,7 +114,7 @@ def central(sample: list[float], level: float) -> tuple[float, float]:
     return xs[int(tail * (len(xs) - 1))], xs[round((1 - tail) * (len(xs) - 1))]
 
 
-def probe(spec: dict | None, expand, web: str, token: str, facts: set[str], wait: float = 6) -> bool | None:
+def probe(spec: dict | None, expand, fetch, facts: set[str]) -> bool | None:
     """True or False when the node can be checked, None when the config gives no way to check it."""
     if not spec:
         return None
@@ -129,7 +130,7 @@ def probe(spec: dict | None, expand, web: str, token: str, facts: set[str], wait
         except OSError:
             return False
     if "web" in spec:
-        return web_get(web, spec["web"], token, wait) is not None
+        return fetch(spec["web"]) is not None
     if "command" in spec:
         return shutil.which(expand(spec["command"])) is not None
     if "fact" in spec:
@@ -228,7 +229,7 @@ def turn_stats(turns: list[dict], cfg: dict, now: float, setup: str | None = Non
     # Each route's rate: Dirichlet(1 + count) posterior, whose marginal is Beta(1 + n_r, k + n - 1 - n_r).
     k = len(routes)
     p_range = {r: central([rng.betavariate(1 + count[r], k + n - 1 - count[r]) for _ in range(unc["draws"])], unc["level"])
-               for r in routes}
+               if k > 1 else (1.0, 1.0) for r in routes}
     # Turns in one session are not independent, so E[L]'s range comes from resampling whole sessions.
     sessions: dict[int, list[dict]] = {}
     for t in used:
@@ -259,7 +260,7 @@ def turn_stats(turns: list[dict], cfg: dict, now: float, setup: str | None = Non
     if useful and lost and from_heard and from_retry:
         r, q = to_retry / from_heard, again / from_retry
         Lh, Lu = sum(useful) / len(useful), sum(lost) / len(lost)
-        chain |= {"r": r, "q": q, "useful": Lh, "lost": Lu, "T": Lh + r / (1 - q) * Lu if q < 1 else math.inf}
+        chain |= {"r": r, "q": q, "useful": Lh, "lost": Lu, "T": Lh + r / (1 - q) * Lu if q < 1 else None}
     timed = sorted((t for t in used if t["at"]), key=lambda t: t["at"])
     gaps = [max(0.0, (b["at"] - b["total"]) - a["at"]) for a, b in zip(timed, timed[1:])]
     heard = [t["heard"] for t in timed if t["heard"] is not None]
@@ -388,8 +389,14 @@ def compute() -> dict:
     turns, features = read_turns(Path(expand(src["talk_log"])), cfg["turns"].get("session_marker"))
     setup = " ".join(sorted(f"{k}={v}" for k, v in features.items())) or None
     wait = src["web_timeout_seconds"]   # above the web app's own board timeout, or a slow board reads as a dead app
-    summary = web_get(web, "/api/local/summary", token, wait)
-    poller = web_get(web, "/api/local/poller", token, wait)
+    fetched: dict[str, dict | None] = {}
+
+    def fetch(path: str) -> dict | None:   # each local route once per refresh
+        if path not in fetched:
+            fetched[path] = web_get(web, path, token, wait)
+        return fetched[path]
+
+    summary, poller = fetch("/api/local/summary"), fetch("/api/local/poller")
 
     facts = {f"talk.{k}={v}" for k, v in features.items()} | {f"env.{k}" for k, v in env.items() if v}
     if summary and (summary.get("device") or {}).get("online"):
@@ -397,7 +404,7 @@ def compute() -> dict:
     if summary and (summary.get("device") or {}).get("linkedTo"):
         facts.add("link.set")
 
-    up = {name: probe(node.get("probe"), expand, web, token, facts, wait) for name, node in cfg["nodes"].items()}
+    up = {name: probe(node.get("probe"), expand, fetch, facts) for name, node in cfg["nodes"].items()}
     # An entry, or a node with no probe, is not known to be down; an entry is down when what it goes through is.
     alive = lambda n: up.get(n) is not False and all(up.get(t) is not False for t in cfg["entries"].get(n, {}).get("through", []))  # noqa: E731
     configured = {(e["from"], e["to"]) for e in cfg["edges"] if all(f in facts for f in e.get("if", []))}
@@ -416,6 +423,9 @@ def compute() -> dict:
     found = leaks_with(set())
     found_next = leaks_with(set().union(*adds.values()))
     v_each = {name: len(leaks_with(extra)) for name, extra in adds.items()}
+    # The same without guards: a candidate that is safe only because a guard sits on its path depends on being
+    # built through that guard, which nothing here can measure.
+    v_bare = {name: len(leaks(cfg, reach_table(cfg, configured | extra), facts)) for name, extra in adds.items()}
     board = board_stats(poller, cfg)
 
     flat = {"n": stats.get("n", 0), "V": len(found), "V_next": len(found_next)}
@@ -469,6 +479,15 @@ def compute() -> dict:
         blind.append("no probe for: " + ", ".join(unchecked))
     if features and any(up.get(n) is False for n, spec in cfg["nodes"].items() if (spec.get("probe") or {}).get("process")):
         blind.append(f"{prefix}* facts come from the last start of a process that is not running now")
+    for name in adds:
+        if v_bare[name] > v_each[name]:
+            blind.append(f"{name} is safe only if built through guard {', '.join(sorted(guarded))} with the asker as `who` "
+                         f"(V {v_each[name]}, or {v_bare[name]} if it goes around)")
+    sources = ("talk.", "env.", "board.online", "link.set")   # where compute() gets facts from
+    unsourced = [c["done_if"] for name, c in cfg["candidates"].items()
+                 if name not in done and c.get("done_if") and not c["done_if"].startswith(sources)]
+    if unsourced:
+        blind.append(f"nothing reports {', '.join(unsourced)}, so those candidates cannot show as done")
     if cfg.get("assumed"):
         blind.append("from the config, not measured: " + ", ".join(cfg["assumed"]))
 
@@ -477,7 +496,7 @@ def compute() -> dict:
             "speech": speech_cases(stats, cfg), "rule": speech_rule(stats, cfg), "board": board, "phi": phi, "achieved": achieved, "total": total,
             "done": sorted(done), "flat": flat, "before": before, "leaks_next": found_next, "v_each": v_each,
             "guards": sorted(guarded), "dominators": dominators(cfg, configured), "unknown": unknown,
-            "alerts": alerts, "blind": blind, "down": down,
+            "alerts": alerts, "blind": blind, "down": down, "v_bare": v_bare,
             "linked": bool(summary and (summary.get("device") or {}).get("linkedTo")), "web": summary is not None}
 
 
@@ -511,7 +530,7 @@ def render(m: dict) -> list[str]:
         if "r" in c:
             few = f"   LOW SAMPLE ({c['runs']} runs < {cfg['turns']['min_runs']})" if c["runs"] < cfg["turns"]["min_runs"] else ""
             add(f"  RETRY   P({retry} | heard before) r = {c['r']:.2f}   P({retry} | {retry} before) q = {c['q']:.2f}   runs {c['runs']}{few}")
-            T = "never recovers in this sample" if math.isinf(c["T"]) else f"{c['T']:.1f} s"
+            T = "never recovers in this sample" if c["T"] is None else f"{c['T']:.1f} s"
             add(f"  E[T to a useful answer] = {c['useful']:.1f} + {c['r']:.2f}/(1-{c['q']:.2f}) * {c['lost']:.1f} = {T}")
         else:
             add(f"  RETRY   not enough consecutive turns to tell whether {retry} comes in runs")
@@ -603,6 +622,8 @@ def render(m: dict) -> list[str]:
     for name in sorted(m["phi"], key=lambda c: -m["phi"][c] / cfg["candidates"][c]["cost_hours"]):
         c = cfg["candidates"][name]
         leak = f"   V {len(m['leaks'])}->{m['v_each'][name]} OPENS A LEAK" if m["v_each"].get(name, 0) > len(m["leaks"]) else ""
+        if not leak and m["v_bare"].get(name, 0) > m["v_each"].get(name, 0):
+            leak = f"   V {m['v_each'][name]} ({m['v_bare'][name]} if it bypasses the guard)"
         add(f"  {m['phi'][name] / c['cost_hours']:>6.2f}   {name:<8} share {m['phi'][name]:>5.2f} / {c['cost_hours']:g} h   {c['label']}{leak}")
     add("")
 

@@ -103,6 +103,11 @@ def main() -> None:
     assert (c["runs"], c["from_heard"], c["from_retry"]) == (2, 3, 3) and abs(c["r"] - 2 / 3) < 1e-9 and abs(c["q"] - 1 / 3) < 1e-9, c
     assert abs(c["T"] - (18 + (2 / 3) / (2 / 3) * 6)) < 1e-9, "useful turns average 18 s, lost ones 6 s"
 
+    # One route only (a fresh log): no range to draw, and nothing to fail on.
+    log.write_text("reply (10 s) [general]: a\nreply (12 s) [general]: b")
+    stats = model.turn_stats(model.read_turns(log)[0], CFG, now)
+    assert stats["p_range"] == {"general": (1.0, 1.0)} and "r" not in stats["chain"]
+
     # Board: cycle, rate against half the service rate, stalls.
     polls = [{"at": 1000 * i, "ms": 400, "ok": True} for i in range(5)] + [{"at": 5000, "ms": 3500, "ok": False}]
     b = model.board_stats({"polls": polls}, CFG)

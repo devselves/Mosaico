@@ -6,6 +6,9 @@ import { SESSION_COOKIE, deleteSession, readCookie, requireSession } from '@/lib
 
 const TIMEOUT_MS = 5000;
 const MAX_EVENTS = 10;
+// For a spoken turn: a shorter wait, and one read a minute per member at most (devself is shared by the team).
+const VOICE_TIMEOUT_MS = 3000;
+const VOICE_CACHE_MS = 60_000;
 
 export type TeamProject = {
   id: string;
@@ -14,6 +17,8 @@ export type TeamProject = {
   deadline: string | null;
   role: string;
   kind: string;
+  /** Plan steps, when devself sends counts. */
+  progress?: { total: number; done: number; blocked: number };
 };
 export type TeamEvent = {
   date: string;
@@ -52,7 +57,11 @@ export function toProjects(body: unknown): TeamProject[] {
     const id = str(r?.id, 80);
     const title = str(r?.title);
     if (!id || !title) return [];
-    return [{ id, title, status: str(r.status, 40) ?? 'unknown', deadline: day(r.deadline), role: str(r.role, 40) ?? 'member', kind: str(r.kind, 40) ?? 'project' }];
+    const g = (r.progress ?? {}) as Record<string, unknown>;
+    const n = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
+    const [total, done, blocked] = [n(g.total), n(g.done), n(g.blocked)];
+    const progress = total !== null && done !== null ? { progress: { total, done, blocked: blocked ?? 0 } } : {};
+    return [{ id, title, status: str(r.status, 40) ?? 'unknown', deadline: day(r.deadline), role: str(r.role, 40) ?? 'member', kind: str(r.kind, 40) ?? 'project', ...progress }];
   });
 }
 
@@ -75,6 +84,42 @@ export function toComingEvents(body: unknown, today: string): TeamEvent[] {
 }
 
 type Deps = { fetchImpl?: typeof fetch; now?: () => Date };
+
+export type TeamView = { projects: TeamProject[]; events: TeamEvent[] };
+
+/** Whether this server can read team data at all (for the local summary's `features`). */
+export const teamConfigured = () => Boolean(process.env.DEVSELF_URL?.trim()) || process.env.MOSAICO_MOCK === '1';
+
+/**
+ * A member's projects and coming events for the voice agent, read with their own code. 'refused' when devself
+ * turns the code down (changed, removed, not on the team), null when it cannot be reached. Read-only, and cached
+ * per member for a minute.
+ */
+export function createTeamReader({ fetchImpl = fetch, now = () => new Date() }: Deps = {}) {
+  const cache = new Map<string, { at: number; view: TeamView }>();
+  return async function readTeam(member: string, code: string): Promise<TeamView | 'refused' | null> {
+    const base = process.env.DEVSELF_URL?.trim().replace(/\/+$/, '');
+    if (!base) return process.env.MOSAICO_MOCK === '1' ? { projects: MOCK_PROJECTS, events: mockEvents(now()) } : null;
+    const hit = cache.get(member);
+    if (hit && now().getTime() - hit.at < VOICE_CACHE_MS) return hit.view;
+    const get = (path: string) =>
+      fetchImpl(`${base}${path}`, {
+        headers: { authorization: `Bearer ${code}`, accept: 'application/json' },
+        signal: AbortSignal.timeout(VOICE_TIMEOUT_MS),
+        cache: 'no-store',
+      });
+    try {
+      const [me, events] = await Promise.all([get('/me'), get('/events')]);
+      if (me.status === 401 || me.status === 403) return 'refused';
+      if (!me.ok || !events.ok) return null;
+      const view = { projects: toProjects(await me.json()), events: toComingEvents(await events.json(), localDay(now())) };
+      cache.set(member, { at: now().getTime(), view });
+      return view;
+    } catch {
+      return null;
+    }
+  };
+}
 
 export function createTeamHandlers({ fetchImpl = fetch, now = () => new Date() }: Deps = {}) {
   const reply = (body: unknown, status = 200, headers: Record<string, string> = {}) =>

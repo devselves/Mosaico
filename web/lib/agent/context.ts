@@ -2,12 +2,31 @@ import type { ActivitiesResult } from '@/lib/strava/activities';
 import { buildProgress, klDay } from '@/lib/diet/progress';
 import { listEntries } from '@/lib/food/log';
 import { lastScan } from '@/lib/scan/pipeline';
+import type { TeamView } from '@/lib/team/devself';
 
 // What the voice agent knows about the person it is talking to: only this
 // member's own data, as short text. No coordinates and no images (contract
 // section 7): place names and totals only.
 
 const DAY_MS = 86_400_000;
+
+/** Their devself team data as lines for the model, or why there is none. Never the code. */
+export function teamLines(team: TeamView | 'refused' | 'signed-out' | null): string {
+  if (team === 'signed-out') return 'Team data (devself): not available, because they are not signed in to the Mosaico web app right now. If they ask about their team, tell them to sign in there first.';
+  if (team === 'refused') return 'Team data (devself): devself did not accept their sign-in; they need to sign in to the web app again.';
+  if (team === null) return 'Team data (devself): it could not be reached just now.';
+  const projects = team.projects.map((p) => {
+    const bits = [p.status, `their role ${p.role}`];
+    if (p.deadline) bits.push(`deadline ${p.deadline}`);
+    if (p.progress) bits.push(`${p.progress.done} of ${p.progress.total} plan steps done${p.progress.blocked ? `, ${p.progress.blocked} blocked` : ''}`);
+    return `${p.title} (${bits.join(', ')})`;
+  });
+  const events = team.events.map((e) => `${e.date}${e.time ? ` ${e.time}` : ''} ${e.title}${e.where ? ` at ${e.where}` : ''}`);
+  return [
+    projects.length ? `Their devself team projects: ${projects.join('; ')}.` : 'They are on no devself team projects.',
+    events.length ? `Coming team events, soonest first: ${events.join('; ')}.` : 'No coming team events.',
+  ].join('\n');
+}
 
 export function buildMemberContext(member: string, now: Date, activities: ActivitiesResult): string {
   const p = buildProgress(member, 7, now, activities);

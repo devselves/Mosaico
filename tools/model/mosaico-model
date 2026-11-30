@@ -403,6 +403,9 @@ def compute() -> dict:
         facts.add("board.online")
     if summary and (summary.get("device") or {}).get("linkedTo"):
         facts.add("link.set")
+    facts |= {f"web.{k}=on" for k, v in ((summary or {}).get("features") or {}).items() if v is True}
+    if ((summary or {}).get("team") or {}).get("signedIn") is True:
+        facts.add("team.signed_in")
 
     up = {name: probe(node.get("probe"), expand, fetch, facts) for name, node in cfg["nodes"].items()}
     # An entry, or a node with no probe, is not known to be down; an entry is down when what it goes through is.
@@ -483,7 +486,7 @@ def compute() -> dict:
         if v_bare[name] > v_each[name]:
             blind.append(f"{name} is safe only if built through guard {', '.join(sorted(guarded))} with the asker as `who` "
                          f"(V {v_each[name]}, or {v_bare[name]} if it goes around)")
-    sources = ("talk.", "env.", "board.online", "link.set")   # where compute() gets facts from
+    sources = ("talk.", "env.", "board.online", "link.set", "web.", "team.")   # where compute() gets facts from
     unsourced = [c["done_if"] for name, c in cfg["candidates"].items()
                  if name not in done and c.get("done_if") and not c["done_if"].startswith(sources)]
     if unsourced:

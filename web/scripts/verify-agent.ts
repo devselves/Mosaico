@@ -9,7 +9,7 @@ async function main() {
   process.env.MOSAICO_MOCK = '1'; // in-memory database, mock activities
   process.env.PROCESSOR_URL = 'http://processor.test';
   process.env.PROCESSOR_TOKEN = 'processor-token';
-  const { createAgentLlmHandler, wantsCamera, buildPrompt, textOf } = await import('../lib/agent/llm');
+  const { createAgentLlmHandler, wantsCamera, wantsTeam, buildPrompt, textOf } = await import('../lib/agent/llm');
   const { createCallKey, callFor } = await import('../lib/agent/store');
   const { createSession } = await import('../lib/auth/session');
   const { addEntry, listEntries } = await import('../lib/food/log');
@@ -19,6 +19,8 @@ async function main() {
   for (const yes of ['what is this', 'How many calories is this?', 'can you scan it', "what's in this drink", 'use your camera'])
     assert(wantsCamera(yes), `camera wanted: ${yes}`);
   for (const no of ['what did I eat today', 'hello', 'how am I doing this week']) assert(!wantsCamera(no), `no camera: ${no}`);
+  for (const yes of ['how is my team project going', 'any deadlines', 'apa projek saya']) assert(wantsTeam(yes), `team wanted: ${yes}`);
+  for (const no of ['how many steps today', 'what is this', 'how am I doing this week']) assert(!wantsTeam(no), `no team: ${no}`);
   assert(textOf([{ type: 'text', text: 'hi' }, { type: 'image_url' }]) === 'hi ', 'parts are flattened to text');
   assert(buildPrompt('ctx', [], null).includes('greet them by name'), 'no user turn means a greeting');
 
@@ -39,7 +41,18 @@ async function main() {
   const model: { next?: string } = {}; // what the fake model answers next; plain text by default
   const seen = { scans: 0, busy: 0 };
   const scanCount = (): number => seen.scans; // a call, so the checks below are not narrowed away
+  const team = { calls: 0 };
+  const teamCalls = (): number => team.calls;
   const fakeFetch = (async (url: string, init?: RequestInit) => {
+    if (String(url).startsWith('http://devself.test/')) {
+      team.calls += 1;
+      const auth = new Headers(init?.headers).get('authorization');
+      if (auth === 'Bearer bad-code') return new Response('{}', { status: 401 });
+      assert(auth === 'Bearer member-code', "the member's own code is sent to devself");
+      return String(url).endsWith('/me')
+        ? Response.json({ projects: [{ id: 'mosaico', title: 'Mosaico', status: 'active', deadline: '2026-12-20', role: 'member', kind: 'project', progress: { total: 8, done: 3, blocked: 1 } }] })
+        : Response.json({ events: [{ date: '2999-01-01', time: '10:00', where: 'Online', title: 'Team check-in' }] });
+    }
     if (String(url) === 'http://processor.test/v1/ask') {
       assert(new Headers(init?.headers).get('authorization') === 'Bearer processor-token', 'the processor token is sent');
       asked.push(JSON.parse(String(init?.body)));
@@ -173,6 +186,30 @@ async function main() {
   model.next = '{"say":"Removed.","actions":[{"type":"remove_last"}]}';
   const taken = (await (await tell({ said: 'undo that' })).json()) as { say: string };
   assert(taken.say.includes('100PLUS can') && !todays().some((e) => e.food.name === '100PLUS can'), 'a device turn can undo, and says what was removed');
+
+  // Team by voice: read with the linked member's own code from their live session, only when asked, cached.
+  process.env.DEVSELF_URL = 'http://devself.test';
+  model.next = '{"say":"Mosaico is active.","actions":[]}';
+  await tell({ said: 'how is my team project going' });
+  const teamPrompt = asked[asked.length - 1].prompt;
+  assert(teamCalls() === 2 && teamPrompt.includes('Mosaico (active, their role member, deadline 2026-12-20, 3 of 8 plan steps done, 1 blocked)'), 'a team question reads devself as the member');
+  assert(teamPrompt.includes('2999-01-01 10:00 Team check-in at Online') && !teamPrompt.includes('member-code'), 'events reach the model; the code never does');
+  await tell({ said: 'any team events coming' });
+  assert(teamCalls() === 2, 'a second team question within a minute uses the cache');
+  await tell({ said: 'what have I eaten' });
+  assert(teamCalls() === 2 && !asked[asked.length - 1].prompt.includes('devself'), 'other questions never call devself');
+  const summaryOf = async () => (await (await ask('localhost:3000', 'local-token')).json()) as { features: { team: boolean }; team: { signedIn: boolean | null } };
+  const signed = await summaryOf();
+  assert(signed.features.team === true && signed.team.signedIn === true, 'the summary says team by voice is built and the linked member is signed in');
+  setLink('Nobody Signed In');
+  await tell({ said: 'what are my projects' });
+  assert(teamCalls() === 2 && asked[asked.length - 1].prompt.includes('not signed in'), 'a linked member who is not signed in is told to sign in, and devself is not called');
+  assert((await summaryOf()).team.signedIn === false, 'the summary says when the linked member is not signed in');
+  createSession('Bad Code', 'bad-code');
+  setLink('Bad Code');
+  await tell({ said: 'my team deadlines' });
+  assert(asked[asked.length - 1].prompt.includes('did not accept'), 'a code devself refuses is said plainly');
+  delete process.env.DEVSELF_URL;
   delete model.next;
   setLink(null);
 

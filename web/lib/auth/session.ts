@@ -37,6 +37,19 @@ export function getSession(id: string | null | undefined, now = Date.now()): Ses
   return session;
 }
 
+/**
+ * The devself code of this member's live session, for a turn they make without the browser (the device linked
+ * to them). It is read from memory only and never stored anywhere else; null when they are not signed in.
+ */
+export function codeFor(name: string, now = Date.now()): string | null {
+  let best: Session | null = null;
+  for (const [key, s] of store) {
+    if (s.expires <= now) store.delete(key);
+    else if (s.name === name && (!best || s.expires > best.expires)) best = s;
+  }
+  return best?.code ?? null;
+}
+
 export function deleteSession(id: string | null | undefined) {
   if (id) store.delete(id);
 }

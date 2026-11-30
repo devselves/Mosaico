@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
-import { SESSION_COOKIE } from '@/lib/auth/session';
+import { SESSION_COOKIE, codeFor } from '@/lib/auth/session';
+import { createTeamReader } from '@/lib/team/devself';
 import { createActivitySource } from '@/lib/strava/activities';
 import { createScanHandler, lastScan } from '@/lib/scan/pipeline';
 import type { Verdict } from '@/lib/twin/types';
 import { parseReply, settle } from './actions';
-import { buildMemberContext } from './context';
+import { buildMemberContext, teamLines } from './context';
 import { callFor, claimTurn } from './store';
 
 // The voice agent's model (#8), with no model API key: Agora's cloud calls this
@@ -36,6 +37,7 @@ Reply with one JSON object and nothing else: {"say": string, "actions": array}.
 Never log something the camera reading says was already added. In "say", tell them what you did. Do not claim to do anything else: you cannot set reminders, order food or change anything other than these three.
 
 You are given what the app knows about this person (their budget, food log, habits, steps and activity) and, when they hold something up, what the device camera read. Use it: be specific to them. Apart from a typical figure for a dish they ask you to log, never invent a number that is not in it. A figure from a photo is an estimate: say "about" and give the range. If something is unknown, say so.
+When it is given, you also know their devself team projects and coming team events: answer questions about them from it. That is read-only: you cannot change plans, steps or events.
 Report what a label or product data says; never say a food is healthy or halal yourself. You are not a doctor: for medical conditions, allergies, pregnancy or eating disorders, suggest a professional. Be warm, never shaming. The speech-to-text may mishear; if the request makes no sense, ask them to repeat it.`;
 
 /** True when the person is asking about the thing in front of the camera. */
@@ -43,6 +45,11 @@ export function wantsCamera(text: string): boolean {
   return /\b(scan\w*|what(?:'s| is) (?:this|that|it)|(?:this|that) (?:one|drink|food|can|bottle|snack|thing)|how many (?:calories|kcal)|calories? (?:in|is|are)|kcal (?:in|is)|is (?:this|that|it)\b|in (?:this|that|it)\b|look at|see (?:this|that)|can you see|take a (?:look|photo|picture)|use (?:the|your) camera)\b/i.test(
     text,
   );
+}
+
+/** True when the person is asking about their devself team: projects, deadlines, events. */
+export function wantsTeam(text: string): boolean {
+  return /\b(team|teams|projects?|deadlines?|devself|hackathons?|events?|meetings?|check-?in|demo|pasukan|projek|mesyuarat|acara)\b/i.test(text);
 }
 
 export type Message = { role?: unknown; content?: unknown };
@@ -90,11 +97,18 @@ export type Turn = {
  */
 export function createTurnAnswerer({ fetchImpl = fetch, now = () => new Date() }: { fetchImpl?: typeof fetch; now?: () => Date } = {}) {
   const activitiesFor = createActivitySource({ fetchImpl });
+  const readTeam = createTeamReader({ fetchImpl, now });
   return async function answerTurn({ member, messages, camera, mayAct, system = SYSTEM }: Turn): Promise<string | null> {
     const processor = process.env.PROCESSOR_URL?.trim().replace(/\/+$/, '');
     const token = process.env.PROCESSOR_TOKEN?.trim();
     if (!processor || !token) throw new Error('PROCESSOR_URL and PROCESSOR_TOKEN must be set.');
-    const context = buildMemberContext(member, now(), await activitiesFor(member));
+    let context = buildMemberContext(member, now(), await activitiesFor(member));
+    // Team data only when they ask about it, read with the member's own code from their live session.
+    const said = textOf([...messages].reverse().find((m) => m.role === 'user')?.content);
+    if (wantsTeam(said)) {
+      const code = codeFor(member, now().getTime());
+      context += `\n${teamLines(code ? await readTeam(member, code) : 'signed-out')}`;
+    }
     const res = await fetchImpl(`${processor}/v1/ask`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },

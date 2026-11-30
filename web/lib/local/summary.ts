@@ -1,12 +1,13 @@
 import { timingSafeEqual } from 'crypto';
 import { NextResponse } from 'next/server';
-import { isLoopback } from '@/lib/auth/session';
+import { codeFor, isLoopback } from '@/lib/auth/session';
 import { saveDeviceActivity } from '@/lib/device/activity';
 import { readDeviceState, readDeviceTwin } from '@/lib/device/client';
 import { linkedMember } from '@/lib/device/link';
 import { sharedPollerStats } from '@/lib/device/poller';
 import { buildProgress } from '@/lib/diet/progress';
 import { lastScan } from '@/lib/scan/pipeline';
+import { teamConfigured } from '@/lib/team/devself';
 import { mockTwinState } from '@/lib/twin/mock';
 import type { TwinState } from '@/lib/twin/types';
 
@@ -81,6 +82,9 @@ export function createLocalSummaryHandler(fetchImpl: typeof fetch = fetch, now: 
         days: progress.days,
       },
       lastScan: scan && { summary: scan.summary, level: scan.level, capturedAt: scan.capturedAt },
+      // What this build can do, for the model panel; and whether team by voice can work right now.
+      features: { team: teamConfigured() },
+      team: { signedIn: member ? codeFor(member, t.getTime()) !== null : null },
     });
   };
 }

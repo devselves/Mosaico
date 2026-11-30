@@ -14,7 +14,7 @@
 | Recipe Role | base |
 | Recipe Version | 0.1.0 |
 | Recipe Status | stable |
-| Last Reviewed | 2026-11-28 |
+| Last Reviewed | 2026-11-30 |
 
 ## L1 — Summaries
 

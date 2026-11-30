@@ -45,5 +45,5 @@ panel shows θ for the example values.
 
 Facts come from three places: the latest `features:` line direct talk logs when it starts (`talk.<key>=<value>`),
 environment names that are set (`env.<NAME>`, the value is never read into the output), and the web app's
-summary (`board.online`, `link.set`). The values and costs are opinions: the panel recomputes from them but
+summary (`board.online`, `link.set`, `web.<feature>=on` from its `features`, and `team.signed_in` while the linked member is signed in). The values and costs are opinions: the panel recomputes from them but
 nothing measures them.

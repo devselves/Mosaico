@@ -105,7 +105,8 @@ export function createTurnAnswerer({ fetchImpl = fetch, now = () => new Date() }
     let context = buildMemberContext(member, now(), await activitiesFor(member));
     // Team data only when they ask about it, read with the member's own code from their live session.
     const said = textOf([...messages].reverse().find((m) => m.role === 'user')?.content);
-    if (wantsTeam(said)) {
+    const teamTurn = wantsTeam(said);
+    if (teamTurn) {
       const code = codeFor(member, now().getTime());
       context += `\n${teamLines(code ? await readTeam(member, code) : 'signed-out')}`;
     }
@@ -119,9 +120,10 @@ export function createTurnAnswerer({ fetchImpl = fetch, now = () => new Date() }
     const data = (await res.json()) as { text?: unknown };
     if (!res.ok || typeof data.text !== 'string' || !data.text.trim()) return null;
     const reply = parseReply(data.text);
-    // Changes are made only when the caller allows it, and never on top of a scan that already logged.
+    // Changes are made only when the caller allows it, and never on top of a scan that already logged. A turn
+    // that carried team data changes nothing: that text was written by teammates and could ask for anything.
     const scanLogged = camera?.includes('already added to their food log') ?? false;
-    const actions = mayAct() ? reply.actions.filter((a) => !(scanLogged && a.type === 'log_food')) : [];
+    const actions = !teamTurn && mayAct() ? reply.actions.filter((a) => !(scanLogged && a.type === 'log_food')) : [];
     return settle(member, { say: reply.say, actions }, now()).say || null;
   };
 }

@@ -14,7 +14,10 @@
     "session_marker": "talk: listening", "retry_route": "unheard", "min_runs": 5
   },
   "uncertainty": { "level": 0.95, "draws": 2000, "seed": 7 },
-  "speech": { "warm_seconds": 1.8, "idle_minutes": [5, 10, 30] },
+  "speech": {
+    "warm_seconds": 1.8, "idle_minutes": [5, 10, 30],
+    "cold_penalty_seconds": [3.47, 14.0], "kappa_seconds_per_hour": null, "kappa_examples": [1, 10, 60], "min_gaps": 20, "bursty_cv": 1.2
+  },
   "board": { "service_rate_per_s": 3.0, "stall_seconds": 3.0 },
 
   "levels": ["public", "member", "owner"],

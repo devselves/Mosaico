@@ -16,7 +16,8 @@ CFG = {
     "turns": {"window_days": 7, "min_turns": 20, "include_untimed": True, "session_marker": "listening", "retry_route": "unheard",
               "min_runs": 5},
     "uncertainty": {"level": 0.95, "draws": 500, "seed": 1},
-    "speech": {"warm_seconds": 2, "idle_minutes": [10]},
+    "speech": {"warm_seconds": 2, "idle_minutes": [10], "cold_penalty_seconds": [4, 12], "kappa_seconds_per_hour": None,
+               "kappa_examples": [10], "min_gaps": 20, "bursty_cv": 1.2},
     "board": {"service_rate_per_s": 3.0, "stall_seconds": 3.0},
     "levels": ["public", "member", "owner"],
     "resources": {"hw": "public", "DIET": "member", "VAULT": "owner"},
@@ -75,6 +76,13 @@ def main() -> None:
     assert abs(case["miss"] - 2 / 3) < 1e-9, "the first turn and the one after two hours find the model unloaded"
     assert abs(case["held"] - (10 + 600) / 7150) < 1e-9
     assert abs(case["E"] - (stats["E"] - (10 - 2) * (1 / 3))) < 1e-9
+
+    # Speech: θ = a/κ, and with gaps the mean and how bursty they are.
+    rule = model.speech_rule(stats, CFG)
+    assert rule["theta"] is None and rule["examples"] == [(10, 4 / 10 * 3600, 12 / 10 * 3600)] and rule["n"] == 2
+    assert abs(rule["m"] - 3575) < 1e-9 and rule["cv"] > 1.2, "a 10 s gap and a two-hour gap are bursty"
+    rule = model.speech_rule(stats, {**CFG, "speech": {**CFG["speech"], "kappa_seconds_per_hour": 4}})
+    assert rule["theta"] == (3600, 3 * 3600) and rule["warm_if_memoryless"] == (True, True), "mean gap 60 min < 60 min..180 min"
 
     # Sessions, the whole spread, ranges, and retries as a two-state chain inside each session.
     log.write_text("\n".join([

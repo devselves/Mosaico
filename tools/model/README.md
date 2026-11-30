@@ -27,13 +27,16 @@ Nothing about the system is written in the program. It reads `model.json`: `$MOS
 |---|---|---|
 | TURNS | `E[L] = sum p_r * L_r`; sd of every turn (between + within routes); each `p_r` from a Dirichlet(1 + n) posterior; the range of `E[L]` from resampling whole sessions | the direct-talk log: time, duration, route and session of each turn, never the words |
 | RETRY | `E[T] = E[L \| heard] + r / (1 - q) * L_unheard`, with `r = P(unheard \| heard before)` and `q = P(unheard \| unheard before)` inside a session | the same log |
-| SPEECH | `t = warm + (cold - warm) * P_miss(idle)` | gaps between turns in the same log |
+| SPEECH | keep the model loaded while the hazard of the next turn `h(θ) > κ / a`; with no gap data, `θ = a / κ` (never worse than 2x the best: the ski-rental bound); the gaps' CV says memoryless (all or nothing) or bursty (a timeout pays); `t = warm + (cold - warm) * P_miss(idle)` per idle time | gaps between turns in the same log; `a` (seconds lost to a cold start) and `κ` (seconds of waiting an hour of held memory is worth) from `speech` |
 | BOARD | `rate = 1 / cycle <= service rate / 2` | `GET /api/local/poller` |
 | SAFETY | `V` = flows where a resource's level is above the entry's, over every configured edge whether or not it is up; a walk stops at a node whose `guard_if` fact holds; V again with every open candidate, and for each one in NEXT | the graph, the link state, direct talk's `features:` line |
 | REACH | Boolean closure of the active edges; an entry is down when a node in its `through` list is | the probes |
 | CHOKE | dominators: `Dom(v) = {v} ∪ ⋂ Dom(p)` over v's predecessors, the nodes every path to a resource passes | the configured edges |
 | NEXT | Shapley value of each open candidate, per hour | `candidates`, `capabilities` |
 | CHANGE | today against the last earlier day saved | the history file (one line a day) |
+
+`speech.kappa_seconds_per_hour` is left empty on purpose: it is a judgment, not a measurement. Until it is set the
+panel shows θ for the example values.
 
 Facts come from three places: the latest `features:` line direct talk logs when it starts (`talk.<key>=<value>`),
 environment names that are set (`env.<NAME>`, the value is never read into the output), and the web app's

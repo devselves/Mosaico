@@ -284,6 +284,26 @@ def speech_cases(stats: dict, cfg: dict) -> list[dict]:
     return out
 
 
+def speech_rule(stats: dict, cfg: dict) -> dict:
+    """When to unload the speech model. Per unit time the cost is (a * S(θ) + κ * ∫0..θ S) / m, so its slope is
+    (S(θ) / m) * (κ - a * h(θ)): keep it loaded while the hazard of the next turn h(θ) is above κ / a. With no
+    data on gaps, the timeout θ = a / κ is never more than twice the best possible (the ski-rental bound)."""
+    sp = cfg["speech"]
+    lo, hi = sp["cold_penalty_seconds"]
+    kappa = sp.get("kappa_seconds_per_hour")
+    out = {"a": (lo, hi), "kappa": kappa,
+           "theta": (lo / kappa * 3600, hi / kappa * 3600) if kappa else None,
+           "examples": [(k, lo / k * 3600, hi / k * 3600) for k in sp["kappa_examples"]]}
+    gaps = stats.get("gaps") or []
+    if len(gaps) > 1:
+        mean = sum(gaps) / len(gaps)
+        sd = math.sqrt(sum((g - mean) ** 2 for g in gaps) / (len(gaps) - 1))
+        out |= {"n": len(gaps), "m": mean, "cv": sd / mean if mean else None}
+        if kappa:   # if gaps were memoryless: all or nothing, warm iff the mean gap is under a / κ
+            out["warm_if_memoryless"] = (mean < lo / kappa * 3600, mean < hi / kappa * 3600)
+    return out
+
+
 def board_stats(poller: dict | None, cfg: dict) -> dict | None:
     polls = (poller or {}).get("polls") or []
     if len(polls) < 2:
@@ -383,7 +403,7 @@ def compute() -> dict:
 
     return {"config": str(cfg_path).replace(str(Path.home()), "~"), "cfg": cfg, "facts": sorted(f for f in facts if not f.startswith("env.")),
             "up": up, "table": table, "after": reach_table(cfg, planned), "leaks": found, "turns": stats,
-            "speech": speech_cases(stats, cfg), "board": board, "phi": phi, "achieved": achieved, "total": total,
+            "speech": speech_cases(stats, cfg), "rule": speech_rule(stats, cfg), "board": board, "phi": phi, "achieved": achieved, "total": total,
             "done": sorted(done), "flat": flat, "before": before, "leaks_next": found_next, "v_each": v_each,
             "guards": sorted(guarded), "dominators": dominators(cfg, configured),
             "linked": bool(summary and (summary.get("device") or {}).get("linkedTo")), "web": summary is not None}
@@ -422,10 +442,25 @@ def render(m: dict) -> list[str]:
             add(f"  RETRY   not enough consecutive turns to tell whether {retry} comes in runs")
     add("")
 
-    add("SPEECH   t = warm + (cold - warm) * P_miss")
-    if not m["speech"]:
-        add(f"  needs timed turns with gaps; warm {cfg['speech']['warm_seconds']} s is from the config")
+    sp, rule = cfg["speech"], m["rule"]
+    add("SPEECH   keep loaded while h(θ) > κ/a   ski rental: θ = a/κ is never worse than 2x the best, whatever the gaps")
+    a_lo, a_hi = rule["a"]
+    minutes = lambda lo, hi: f"{lo / 60:.0f}-{hi / 60:.0f} min" if lo >= 600 else f"{lo / 60:.1f}-{hi / 60:.1f} min"  # noqa: E731
+    if rule["theta"]:
+        add(f"  a = {a_lo:g}-{a_hi:g} s per cold start (config)   κ = {rule['kappa']:g} s per hour   θ = a/κ = {minutes(*rule['theta'])}")
     else:
+        add(f"  a = {a_lo:g}-{a_hi:g} s per cold start (config)   κ NOT SET (speech.kappa_seconds_per_hour): "
+            + "   ".join(f"κ {k:g} s/h -> θ {minutes(lo, hi)}" for k, lo, hi in rule["examples"]))
+    if rule.get("n", 0) < sp["min_gaps"]:
+        add(f"  gaps n={rule.get('n', 0)} (< {sp['min_gaps']}): whether turns come in bursts is unknown")
+    if rule.get("n"):
+        shape = "memoryless: all or nothing" if rule["cv"] is not None and rule["cv"] <= sp["bursty_cv"] else "bursty: a timeout pays"
+        cv = f"{rule['cv']:.2f}" if rule["cv"] is not None else "-"
+        line = f"  mean gap m {rule['m'] / 60:.1f} min   CV {cv} ({shape})"
+        if "warm_if_memoryless" in rule:
+            line += "   if memoryless: " + ("warm" if all(rule["warm_if_memoryless"]) else "cold" if not any(rule["warm_if_memoryless"]) else "depends on a")
+        add(line)
+    if m["speech"]:
         add(f"  cold {t['heard_mean']:.1f} s (measured)   warm {cfg['speech']['warm_seconds']} s (config)   gaps n={len(t['gaps'])}")
         for c in m["speech"]:
             add(f"  unload after {c['minutes']:>3} min   P_miss {c['miss']:.2f}   memory held {c['held'] * 100:.0f}%   E[L] {c['E']:.1f} s")

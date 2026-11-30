@@ -44,6 +44,11 @@ def main() -> None:
     assert inbox.allowed(None) and inbox.allowed("anyone"), "with no owner named there is no check"
     inbox.OWNER = "Owner Name"
     assert inbox.allowed("Owner Name") and not inbox.allowed("Someone Else") and not inbox.allowed(None)
+    # The answers check it themselves, before any tool runs, so no caller can skip it.
+    inbox.SEKERIN = inbox.PAN = "/nonexistent/should-not-run"
+    assert inbox.vault_answer("clip.wav", "Someone Else") == inbox.REFUSAL and inbox.vault_answer("clip.wav", None) == inbox.REFUSAL
+    assert inbox.finance_answer("how much do I owe", "Someone Else") == inbox.REFUSAL
+    assert inbox.finance_answer("how much do I owe", "Owner Name") == "I could not reach your finances just now."
     inbox.OWNER = ""
 
     spoken = inbox.parse_voice(VOICE)

@@ -1,8 +1,8 @@
 """Personal inbox for direct talk (server/talk.py): the owner's saved notes and their finances, by voice.
 
 Off unless MOSAICO_INBOX=1, because the device has no login: whoever taps it hears the answer aloud. With
-MOSAICO_OWNER set it answers only while the device is linked to that member; that says who linked it, not who
-tapped it.
+MOSAICO_OWNER set it answers only for that member: both answers take `who` (for a tap, the member the device is
+linked to, which says who linked it, not who tapped it) and refuse anyone else, so every caller gets the check.
 Both sources are command-line tools on this Mac and both are only ever read:
 
   notes    -> `sekerinshotto voice <clip> --once` (its own speech model and Claude Code, read-only vault;
@@ -73,7 +73,9 @@ def parse_voice(text: str) -> str:
     return " ".join(parts["say"] + parts["ask"]).strip()
 
 
-def vault_answer(wav_path: str) -> str:
+def vault_answer(wav_path: str, who: str | None) -> str:
+    if not allowed(who):
+        return REFUSAL
     try:
         done = subprocess.run([SEKERIN, "voice", wav_path, "--once"], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=150)
@@ -123,7 +125,9 @@ def finance_sentence(transcript: str, run=pan) -> str:
     return f"Payday is day {d['payday']} of the month, and this month's allocation {state}."
 
 
-def finance_answer(transcript: str) -> str:
+def finance_answer(transcript: str, who: str | None) -> str:
+    if not allowed(who):
+        return REFUSAL
     try:
         return finance_sentence(transcript)
     except (OSError, ValueError, subprocess.TimeoutExpired):

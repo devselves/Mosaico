@@ -28,7 +28,7 @@
 
   "nodes": {
     "TALK":  { "probe": { "process": "server/talk.py" } },
-    "INB":   { "probe": { "process": "server/talk.py" } },
+    "INB":   { "probe": { "process": "server/talk.py" }, "guard_if": "talk.gate=on" },
     "PROC":  { "probe": { "tcp": "${PROCESSOR_URL}" }, "reads": ["MODEL"] },
     "WEBs":  { "probe": { "web": "/api/local/poller" } },
     "WEBr":  { "probe": { "web": "/api/local/summary" }, "reads": ["DIET", "LINK"] },
@@ -72,7 +72,7 @@
     "gate":   { "label": "gate owner data on the link", "cost_hours": 1, "done_if": "talk.gate=on" },
     "merge":  { "label": "direct talk through the web app", "cost_hours": 4, "done_if": "talk.brain=web", "adds": [["TALK", "WEBd"]] },
     "team":   { "label": "devself-team by voice", "cost_hours": 3, "done_if": "talk.team=on" },
-    "inweb":  { "label": "notes + finance in the browser", "cost_hours": 3, "done_if": "web.inbox=on", "adds": [["WEBd", "INB"]] },
+    "inweb":  { "label": "notes + finance in the browser, through the inbox guard", "cost_hours": 3, "done_if": "web.inbox=on", "adds": [["WEBd", "INB"]] },
     "radar":  { "label": "radar feed to the board", "cost_hours": 3, "done_if": "web.radar=on", "adds": [["WEBd", "RADAR"]] },
     "writes": { "label": "writes to vault and ledger", "cost_hours": 8, "done_if": "talk.writes=on" }
   },

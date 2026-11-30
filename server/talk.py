@@ -264,17 +264,18 @@ def handle_clip(path: str, folder: Path) -> None:
         elif inbox.ENABLED and inbox.route(transcript):
             # The owner's notes or finances: nothing heard or answered is printed, only which one and how long.
             kind, private = inbox.route(transcript), True
-            if not inbox.allowed(linked_member() if inbox.OWNER else None):
+            who = linked_member() if inbox.OWNER else None
+            if not inbox.allowed(who):
                 kind, reply = "refused", inbox.REFUSAL      # not linked to the owner, or the link cannot be read
             elif kind == "vault":
                 loader("Checking notes")
                 with tempfile.NamedTemporaryFile(suffix=".wav") as clip:   # not in the folder served to the network
                     clip.write(wav)
                     clip.flush()
-                    reply = inbox.vault_answer(clip.name)
+                    reply = inbox.vault_answer(clip.name, who)
             else:
                 loader("Checking money")
-                reply = inbox.finance_answer(transcript)
+                reply = inbox.finance_answer(transcript, who)
         else:
             view = None
             if wants_look(transcript):

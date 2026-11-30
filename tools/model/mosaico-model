@@ -8,10 +8,12 @@ what was said) and from the web app's local routes on this Mac. It adds no load 
 
     mosaico-model            the panel
     mosaico-model --json     the same numbers as JSON
+    mosaico-model --check    only the alerts; exits 1 when there is one
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import os
@@ -62,10 +64,10 @@ def expander(env: dict[str, str]):
 
 # ---------- live readings ----------
 
-def web_get(base: str, path: str, token: str) -> dict | None:
+def web_get(base: str, path: str, token: str, timeout: float = 6) -> dict | None:
     try:
         req = urllib.request.Request(base.rstrip("/") + path, headers={"Authorization": f"Bearer {token}"})
-        with urllib.request.urlopen(req, timeout=3) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read())
     except Exception:
         return None
@@ -111,7 +113,7 @@ def central(sample: list[float], level: float) -> tuple[float, float]:
     return xs[int(tail * (len(xs) - 1))], xs[round((1 - tail) * (len(xs) - 1))]
 
 
-def probe(spec: dict | None, expand, web: str, token: str, facts: set[str]) -> bool | None:
+def probe(spec: dict | None, expand, web: str, token: str, facts: set[str], wait: float = 6) -> bool | None:
     """True or False when the node can be checked, None when the config gives no way to check it."""
     if not spec:
         return None
@@ -127,7 +129,7 @@ def probe(spec: dict | None, expand, web: str, token: str, facts: set[str]) -> b
         except OSError:
             return False
     if "web" in spec:
-        return web_get(web, spec["web"], token) is not None
+        return web_get(web, spec["web"], token, wait) is not None
     if "command" in spec:
         return shutil.which(expand(spec["command"])) is not None
     if "fact" in spec:
@@ -284,6 +286,27 @@ def speech_cases(stats: dict, cfg: dict) -> list[dict]:
     return out
 
 
+def board_reason(url: str, interfaces: str | None = None) -> str:
+    """Why the board cannot be reached from here, as far as this Mac can tell. Prints no address."""
+    host, port = urllib.parse.urlparse(url).hostname, urllib.parse.urlparse(url).port or 80
+    try:
+        board = ipaddress.ip_address(host or "")
+    except ValueError:
+        return "the board's address is a name, so its network cannot be checked"
+    if interfaces is None:
+        interfaces = subprocess.run(["ifconfig"], capture_output=True, text=True).stdout
+    nets = [ipaddress.ip_network(f"{a}/{bin(int(mask, 16)).count('1')}", strict=False)
+            for a, mask in re.findall(r"inet (\d+\.\d+\.\d+\.\d+)(?: --> \S+)? netmask (0x[0-9a-f]+)", interfaces)]
+    if not any(board in net for net in nets):
+        return "this Mac has no address on the board's network (joined to another Wi-Fi?)"
+    try:
+        socket.create_connection((str(board), port), timeout=2).close()
+        return "the board answers this process, so the web app's reader is the one failing"
+    except OSError as err:
+        return (f"on the board's network but it does not connect ({err.strerror or err}): "
+                "the board is off, or Local Network privacy blocks this program")
+
+
 def speech_rule(stats: dict, cfg: dict) -> dict:
     """When to unload the speech model. Per unit time the cost is (a * S(θ) + κ * ∫0..θ S) / m, so its slope is
     (S(θ) / m) * (κ - a * h(θ)): keep it loaded while the hazard of the next turn h(θ) is above κ / a. With no
@@ -364,8 +387,9 @@ def compute() -> dict:
 
     turns, features = read_turns(Path(expand(src["talk_log"])), cfg["turns"].get("session_marker"))
     setup = " ".join(sorted(f"{k}={v}" for k, v in features.items())) or None
-    summary = web_get(web, "/api/local/summary", token)
-    poller = web_get(web, "/api/local/poller", token)
+    wait = src["web_timeout_seconds"]   # above the web app's own board timeout, or a slow board reads as a dead app
+    summary = web_get(web, "/api/local/summary", token, wait)
+    poller = web_get(web, "/api/local/poller", token, wait)
 
     facts = {f"talk.{k}={v}" for k, v in features.items()} | {f"env.{k}" for k, v in env.items() if v}
     if summary and (summary.get("device") or {}).get("online"):
@@ -373,7 +397,7 @@ def compute() -> dict:
     if summary and (summary.get("device") or {}).get("linkedTo"):
         facts.add("link.set")
 
-    up = {name: probe(node.get("probe"), expand, web, token, facts) for name, node in cfg["nodes"].items()}
+    up = {name: probe(node.get("probe"), expand, web, token, facts, wait) for name, node in cfg["nodes"].items()}
     # An entry, or a node with no probe, is not known to be down; an entry is down when what it goes through is.
     alive = lambda n: up.get(n) is not False and all(up.get(t) is not False for t in cfg["entries"].get(n, {}).get("through", []))  # noqa: E731
     configured = {(e["from"], e["to"]) for e in cfg["edges"] if all(f in facts for f in e.get("if", []))}
@@ -397,15 +421,63 @@ def compute() -> dict:
     flat = {"n": stats.get("n", 0), "V": len(found), "V_next": len(found_next)}
     if stats.get("n"):
         flat |= {"E": round(stats["E"], 2), "unheard": round(stats["unheard"], 3)} | {f"p_{r}": round(v, 3) for r, v in stats["p"].items()}
-    if board:
+    answering = bool(board) and board["stalls"] < board["n"]
+    if answering:   # with every read failing, rate and age only measure the retry limit
         flat |= {"rate": round(board["rate"], 3), "age": round(board["age"], 2)}
-    before = history(Path(expand(src["history"])), datetime.fromtimestamp(now).strftime("%Y-%m-%d"), flat)
+    shown = sorted(f for f in facts if not f.startswith("env."))
+    down = sorted(n for n, ok in up.items() if ok is False)
+    before = history(Path(expand(src["history"])), datetime.fromtimestamp(now).strftime("%Y-%m-%d"),
+                     {**flat, "facts": shown, "down": down})
+
+    # Everything that is wrong now, and everything the panel cannot see. --check prints the first and fails on it.
+    prefix = cfg.get("safety", {}).get("unknown_without_fact_prefix")
+    unknown = bool(prefix) and not any(f.startswith(prefix) for f in facts)
+    alerts, blind = [], []
+    if found:
+        alerts.append(f"V = {len(found)}: " + ", ".join(f"{e} -> {r}" for e, r in found))
+    if unknown:
+        alerts.append(f"safety UNKNOWN: no {prefix}* fact reported")
+    if len(found_next) > len(found):
+        alerts.append(f"open candidates would raise V to {len(found_next)}: " + ", ".join(c for c, v in v_each.items() if v > len(found)))
+    alerts += [f"guard {n} OFF: {spec['guard_if']} not reported" for n, spec in cfg["nodes"].items()
+               if spec.get("guard_if") and n not in guarded]
+    if down:
+        alerts.append("down: " + ", ".join(down))
+    if summary is None:
+        alerts.append("web app not answering: board and link facts are unknown")
+    elif board and not answering:
+        url = env.get(cfg["board"]["url_env"], "")
+        alerts.append(f"board not answering: {board['n']} of {board['n']} reads failed"
+                      + (f"; {board_reason(url)}" if url else f"; {cfg['board']['url_env']} is not set"))
+    elif board and board["rate"] > board["budget"]:
+        alerts.append(f"board read over budget: {board['rate']:.2f}/s > {board['budget']:.2f}/s")
+    if stats.get("n") and stats["n"] < cfg["turns"]["min_turns"]:
+        blind.append(f"only {stats['n']} turns (< {cfg['turns']['min_turns']}): the rates are rough")
+    if stats.get("n") and stats["n_setup"] == 0:
+        blind.append("no turns under the current setup: TURNS describes an earlier one")
+    if stats.get("n") and stats["chain"]["runs"] < cfg["turns"]["min_runs"]:
+        blind.append(f"{stats['chain']['runs']} runs of {cfg['turns']['retry_route']} turns (< {cfg['turns']['min_runs']}): the retry cost is a hint")
+    if len(stats.get("gaps") or []) < cfg["speech"]["min_gaps"]:
+        blind.append(f"{len(stats.get('gaps') or [])} gaps between timed turns (< {cfg['speech']['min_gaps']}): the speech decision has no data")
+    if cfg["speech"].get("kappa_seconds_per_hour") is None:
+        blind.append("κ not set: the warm or cold decision is held")
+    unlogged = [e for e in cfg["entries"] if e not in cfg["turns"]["logged_entries"]]
+    if unlogged:
+        blind.append(f"turns through {', '.join(unlogged)} are not in the log, so TURNS does not count them")
+    unchecked = [n for n, ok in up.items() if ok is None]
+    if unchecked:
+        blind.append("no probe for: " + ", ".join(unchecked))
+    if features and any(up.get(n) is False for n, spec in cfg["nodes"].items() if (spec.get("probe") or {}).get("process")):
+        blind.append(f"{prefix}* facts come from the last start of a process that is not running now")
+    if cfg.get("assumed"):
+        blind.append("from the config, not measured: " + ", ".join(cfg["assumed"]))
 
     return {"config": str(cfg_path).replace(str(Path.home()), "~"), "cfg": cfg, "facts": sorted(f for f in facts if not f.startswith("env.")),
             "up": up, "table": table, "after": reach_table(cfg, planned), "leaks": found, "turns": stats,
             "speech": speech_cases(stats, cfg), "rule": speech_rule(stats, cfg), "board": board, "phi": phi, "achieved": achieved, "total": total,
             "done": sorted(done), "flat": flat, "before": before, "leaks_next": found_next, "v_each": v_each,
-            "guards": sorted(guarded), "dominators": dominators(cfg, configured),
+            "guards": sorted(guarded), "dominators": dominators(cfg, configured), "unknown": unknown,
+            "alerts": alerts, "blind": blind, "down": down,
             "linked": bool(summary and (summary.get("device") or {}).get("linkedTo")), "web": summary is not None}
 
 
@@ -414,6 +486,9 @@ def render(m: dict) -> list[str]:
     add = out.append
     t, low = m["turns"], cfg["turns"]["min_turns"]
     add(f"MOSAICO MODEL   {time.strftime('%Y-%m-%d %H:%M:%S')}   config {m['config']}")
+    add(f"ALERTS  {len(m['alerts']) or 'none'}")
+    for line in m["alerts"]:
+        add(f"  ! {line}")
     add("")
 
     pct = f"{cfg['uncertainty']['level'] * 100:.0f}%"
@@ -484,7 +559,7 @@ def render(m: dict) -> list[str]:
     for entry, items in by_entry.items():
         add(f"  {entry} may carry {cfg['entries'][entry]['clearance']}: {', '.join(items)}")
     prefix = cfg.get("safety", {}).get("unknown_without_fact_prefix")
-    if prefix and not any(f.startswith(prefix) for f in m["facts"]):
+    if m["unknown"]:
         add(f"  UNKNOWN: no {prefix}* fact reported, so edges that depend on one are counted as absent")
     elif not m["leaks"]:
         add("  no flow above its channel's level")
@@ -537,12 +612,23 @@ def render(m: dict) -> list[str]:
         add(f"CHANGE since {prev['day']}   " + ("   ".join(changes) if changes else "none"))
     else:
         add("CHANGE   no earlier day saved yet")
+    if prev and "facts" in prev:
+        gained = [f"+{f}" for f in m["facts"] if f not in prev["facts"]] + [f"-{f}" for f in prev["facts"] if f not in m["facts"]]
+        fell = [n for n in m["down"] if n not in prev.get("down", [])]
+        if gained or fell:
+            add("  " + " ".join(gained) + (f"   newly down: {', '.join(fell)}" if fell else ""))
+    add("BLIND   what this panel cannot see")
+    for line in m["blind"]:
+        add(f"  - {line}")
     add("FACTS   " + (" ".join(m["facts"]) or "none"))
     return out
 
 
 def main() -> None:
     model = compute()
+    if "--check" in sys.argv:   # for a scheduler or a hook: the alerts, and exit 1 when there is one
+        print("\n".join(model["alerts"]) or "ok")
+        sys.exit(1 if model["alerts"] else 0)
     if "--json" in sys.argv:
         print(json.dumps({k: v for k, v in model.items() if k != "cfg"}, default=str))
     else:

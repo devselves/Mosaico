@@ -109,6 +109,12 @@ def main() -> None:
     assert abs(b["cycle"] - 1.0) < 1e-9 and b["stalls"] == 1 and b["budget"] == 1.5 and b["rate"] <= b["budget"]
     assert model.board_stats({"polls": []}, CFG) is None
 
+    # Why the board is unreachable: not on its network at all, or on it but refused (nothing listens on 10.9.9.9:9).
+    ifc = "en0: flags\n\tinet 192.168.0.11 netmask 0xffffff00 broadcast 192.168.0.255\nutun4:\n\tinet 100.1.2.3 --> 100.1.2.4 netmask 0xffffffff\n"
+    assert "no address on the board's network" in model.board_reason("http://10.9.9.9", ifc)
+    assert "name" in model.board_reason("http://board.local", ifc)
+    assert "does not connect" in model.board_reason("http://192.168.0.250:9", ifc)
+
     # ${NAME:-default} and ~ in the config.
     expand = model.expander({"SET": "/x"})
     assert expand("${SET}/a") == "/x/a" and expand("${UNSET:-/d}/a") == "/d/a" and expand("~/a") == str(Path.home() / "a")

@@ -16,6 +16,7 @@ Nothing about the system is written in the program. It reads `model.json`: `$MOS
 |---|---|
 | `sources` | where the direct-talk log, the history file and the web app are (`${NAME:-default}` reads the environment) |
 | `turns`, `speech`, `board` | the window, the smallest sample to trust, the line that starts a session, the route that means "not heard", the warm speech time, idle times to compare, the board's service rate |
+| `assumed` | the config values the panel uses as if measured, listed under BLIND |
 | `uncertainty` | the width of the ranges, how many draws make them, and the seed (so the panel does not flicker) |
 | `levels`, `resources` | the order of sensitivity and each resource's level |
 | `nodes` | each service: how to check it is up (`process`, `tcp`, `web`, `command`, `fact`), what it reads and writes, and `guard_if`: the fact under which it refuses anyone but the owner |
@@ -33,7 +34,11 @@ Nothing about the system is written in the program. It reads `model.json`: `$MOS
 | REACH | Boolean closure of the active edges; an entry is down when a node in its `through` list is | the probes |
 | CHOKE | dominators: `Dom(v) = {v} ∪ ⋂ Dom(p)` over v's predecessors, the nodes every path to a resource passes | the configured edges |
 | NEXT | Shapley value of each open candidate, per hour | `candidates`, `capabilities` |
-| CHANGE | today against the last earlier day saved | the history file (one line a day) |
+| CHANGE | today against the last earlier day saved, numbers and facts gained, lost or newly down; rate and age are left out while every board read fails | the history file (one line a day) |
+| ALERTS | what is wrong now: a leak, safety unknown, a candidate that would open a leak, a guard off, a node down, the web app or board not answering (with why: this Mac off the board's network, or on it but refused), reads over budget | everything above |
+| BLIND | what the panel cannot see: small samples, no turns under the current setup, no gaps, κ unset, entries whose turns are not logged, nodes with no probe, facts from a process that is not running, values that come from the config | everything above, `turns.logged_entries`, `assumed` |
+
+`mosaico-model --check` prints only the alerts and exits 1 when there is one, for a scheduler or a hook.
 
 `speech.kappa_seconds_per_hour` is left empty on purpose: it is a judgment, not a measurement. Until it is set the
 panel shows θ for the example values.

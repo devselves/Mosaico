@@ -41,7 +41,7 @@
   },
 
   "entries": {
-    "TAP": { "label": "tap the board", "clearance": "public", "clearance_if": { "fact": "talk.gate=on", "then": "owner" } },
+    "TAP": { "label": "tap the board", "through": ["BRD"], "clearance": "public", "clearance_if": { "fact": "talk.gate=on", "then": "owner" } },
     "UI":  { "label": "browser", "clearance": "member" },
     "PV":  { "label": "panvim panel", "clearance": "owner" },
     "AGO": { "label": "Agora call", "clearance": "member" }

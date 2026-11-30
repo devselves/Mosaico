@@ -35,6 +35,20 @@ def main() -> None:
     assert model.leaks(CFG, table, set()) == [("TAP", "VAULT")], "owner data on a public channel is a leak"
     assert model.leaks(CFG, table, {"gate=on"}) == [], "the gate raises what the channel may carry"
 
+    # A guard whose fact holds stops the walk: what lies past it is not a leak. Without the fact it is.
+    cfg = {**CFG, "nodes": {**CFG["nodes"], "G": {"guard_if": "guard=on"}}}
+    edges = {("TAP", "G"), ("G", "C"), ("UI", "B")}
+    assert model.guards(cfg, set()) == frozenset() and model.guards(cfg, {"guard=on"}) == frozenset({"G"})
+    assert model.leaks(cfg, model.reach_table(cfg, edges, model.guards(cfg, set())), set()) == [("TAP", "VAULT")]
+    assert model.leaks(cfg, model.reach_table(cfg, edges, model.guards(cfg, {"guard=on"})), {"guard=on"}) == []
+
+    # Dominators: the nodes every path to a resource passes, after what the entry physically goes through.
+    cfg = {**CFG, "entries": {"TAP": {"clearance": "public", "through": ["BOARD"]}, "UI": {"clearance": "member"}},
+           "nodes": {**CFG["nodes"], "D": {}}}
+    doms = model.dominators(cfg, {("TAP", "A"), ("A", "D"), ("A", "B"), ("D", "C"), ("B", "C")})
+    assert doms["TAP"]["VAULT"] == ["BOARD", "A", "C"], "A is on every path to C; neither B nor D is"
+    assert doms["TAP"]["DIET"] == ["BOARD", "A", "B"] and doms["UI"] == {}
+
     # Shapley: a capability's value is split equally among the candidates it still needs.
     phi, achieved, total = model.shapley(CFG, set())
     assert abs(phi["x"] - (8 + 6 / 2 + 9 / 3)) < 1e-9 and abs(phi["y"] - (6 / 2 + 9 / 3)) < 1e-9 and abs(phi["z"] - 3) < 1e-9, phi

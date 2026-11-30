@@ -18,8 +18,8 @@ Nothing about the system is written in the program. It reads `model.json`: `$MOS
 | `turns`, `speech`, `board` | the window, the smallest sample to trust, the line that starts a session, the route that means "not heard", the warm speech time, idle times to compare, the board's service rate |
 | `uncertainty` | the width of the ranges, how many draws make them, and the seed (so the panel does not flicker) |
 | `levels`, `resources` | the order of sensitivity and each resource's level |
-| `nodes` | each service: how to check it is up (`process`, `tcp`, `web`, `command`, `fact`) and what it reads and writes |
-| `entries` | where a request comes in, and the highest level its output may carry |
+| `nodes` | each service: how to check it is up (`process`, `tcp`, `web`, `command`, `fact`), what it reads and writes, and `guard_if`: the fact under which it refuses anyone but the owner |
+| `entries` | where a request comes in, the highest level its output may carry, and `through`: what it physically needs (a tap needs the board) |
 | `edges` | who can call whom, with the facts that must hold (`talk.inbox=on`, `env.NAME`) |
 | `candidates`, `capabilities` | what could be built, its cost, the fact that marks it done, and the value of what it enables |
 
@@ -29,8 +29,9 @@ Nothing about the system is written in the program. It reads `model.json`: `$MOS
 | RETRY | `E[T] = E[L \| heard] + r / (1 - q) * L_unheard`, with `r = P(unheard \| heard before)` and `q = P(unheard \| unheard before)` inside a session | the same log |
 | SPEECH | `t = warm + (cold - warm) * P_miss(idle)` | gaps between turns in the same log |
 | BOARD | `rate = 1 / cycle <= service rate / 2` | `GET /api/local/poller` |
-| SAFETY | `V` = flows where a resource's level is above the entry's | the graph, the link state, direct talk's `features:` line |
-| REACH | Boolean closure of the active edges | the probes |
+| SAFETY | `V` = flows where a resource's level is above the entry's, over every configured edge whether or not it is up; a walk stops at a node whose `guard_if` fact holds; V again with every open candidate, and for each one in NEXT | the graph, the link state, direct talk's `features:` line |
+| REACH | Boolean closure of the active edges; an entry is down when a node in its `through` list is | the probes |
+| CHOKE | dominators: `Dom(v) = {v} ∪ ⋂ Dom(p)` over v's predecessors, the nodes every path to a resource passes | the configured edges |
 | NEXT | Shapley value of each open candidate, per hour | `candidates`, `capabilities` |
 | CHANGE | today against the last earlier day saved | the history file (one line a day) |
 

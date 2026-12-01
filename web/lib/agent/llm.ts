@@ -28,8 +28,9 @@ const BUSY_WAIT_MS = 1500;
 
 export const SYSTEM = `You are Mosaico, a friendly diet and health companion speaking aloud in a voice call. The person carries a small Mosaico device with a camera.
 
-Reply with one JSON object and nothing else: {"say": string, "actions": array}.
+Reply with one JSON object and nothing else: {"say": string, "actions": array, "ask": string}.
 "say" is what you speak: one or two short plain sentences, no lists, no markdown, no emoji, numbers the way people speak them.
+"ask" is usually "". Put one short question there (under 15 words) only when you need their answer to help: to clarify something you could not tell, or to check a next step you are offering. It is spoken after "say", and then the device listens for the answer. Never ask about something you cannot do.
 "actions" is usually empty. Add an action only when they clearly ask you to change something, in what they just said:
 - {"type": "log_food", "name": string, "kcal": number, "servings": number, "estimate": boolean} adds food to their log. "kcal" is the total for what they had. Take it from the camera reading, from the same item in their log, or from a number they said, with "estimate": false. For a common dish they name with no number, use a typical figure with "estimate": true and say "about". If you cannot tell what or how much, ask instead of logging.
 - {"type": "set_budget", "dailyKcal": number} sets their daily kcal budget (a whole number from 500 to 6000).
@@ -91,15 +92,22 @@ export type Turn = {
   system?: string;
 };
 
+/** What to speak for one turn: the answer, and a short question to follow it ("" for none). */
+export type Spoken = { say: string; ask: string };
+
+/** The answer and its question as one thing to speak, for a call that keeps listening by itself. */
+export const spokenText = (turn: Spoken): string => [turn.say, turn.ask].filter(Boolean).join(' ');
+
 /**
  * One spoken turn for a member, wherever it comes from (the Agora call, or the device's own microphone):
  * what the app knows about them and what the camera read go to the model, the actions it names are checked
- * and done, and what is left is the sentence to speak. Null when the model gave no answer.
+ * and done, and what is left is the sentence to speak, with the model's question when it asked one. Null when
+ * the model gave no answer.
  */
 export function createTurnAnswerer({ fetchImpl = fetch, now = () => new Date() }: { fetchImpl?: typeof fetch; now?: () => Date } = {}) {
   const activitiesFor = createActivitySource({ fetchImpl });
   const readTeam = createTeamReader({ fetchImpl, now });
-  return async function answerTurn({ member, messages, camera, mayAct, system = SYSTEM }: Turn): Promise<string | null> {
+  return async function answerTurn({ member, messages, camera, mayAct, system = SYSTEM }: Turn): Promise<Spoken | null> {
     const processor = process.env.PROCESSOR_URL?.trim().replace(/\/+$/, '');
     const token = process.env.PROCESSOR_TOKEN?.trim();
     if (!processor || !token) throw new Error('PROCESSOR_URL and PROCESSOR_TOKEN must be set.');
@@ -125,7 +133,13 @@ export function createTurnAnswerer({ fetchImpl = fetch, now = () => new Date() }
     // that carried team data changes nothing: that text was written by teammates and could ask for anything.
     const scanLogged = camera?.includes('already added to their food log') ?? false;
     const actions = !teamTurn && mayAct() ? reply.actions.filter((a) => !(scanLogged && a.type === 'log_food')) : [];
-    return settle(member, { say: reply.say, actions }, now()).say || null;
+    const settled = settle(member, { say: reply.say, actions }, now()).say;
+    if (!settled) return null;
+    // The question is dropped on a team turn, for the same reason as the actions (a teammate's text could plant
+    // "shall I set your budget?" for a bare "yes" next turn), and when the answer was replaced by what the actions
+    // really did, since the question was about the answer the model meant to give.
+    const ask = !teamTurn && settled === reply.say ? reply.ask : '';
+    return { say: settled, ask };
   };
 }
 
@@ -222,7 +236,8 @@ export function createAgentLlmHandler({
           const userTurns = messages.filter((m) => m.role === 'user').length;
           const before = textOf([...messages].reverse().find((m) => m.role === 'assistant')?.content);
           const mayAct = () => Boolean(said.trim()) && claimTurn(key, `${userTurns}:${before}:${said}`);
-          answer = (await answerTurn({ member: call.member, messages, camera, mayAct })) ?? 'Sorry, I could not think of an answer just now.';
+          const turn = await answerTurn({ member: call.member, messages, camera, mayAct });
+          answer = turn ? spokenText(turn) : 'Sorry, I could not think of an answer just now.';
         } catch (error) {
           console.error('Agent LLM failed:', error instanceof Error ? error.message : error);
           answer = 'Sorry, I lost my train of thought. Please ask again.';

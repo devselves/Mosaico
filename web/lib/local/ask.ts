@@ -47,8 +47,9 @@ export function createLocalAskHandler(deps: { fetchImpl?: typeof fetch; now?: ()
 
     try {
       // Each request is one thing they just said, so it may act once.
-      const say = await answerTurn({ member, messages: [...history, { role: 'user', content: said }], camera, mayAct: () => true, system: DEVICE_SYSTEM });
-      return say ? json({ say }) : json({ error: 'The model gave no answer.' }, 502);
+      const turn = await answerTurn({ member, messages: [...history, { role: 'user', content: said }], camera, mayAct: () => true, system: DEVICE_SYSTEM });
+      if (!turn) return json({ error: 'The model gave no answer.' }, 502);
+      return json(turn.ask ? { say: turn.say, ask: turn.ask } : { say: turn.say });
     } catch (error) {
       console.error('Local ask failed:', error instanceof Error ? error.message : error);
       return json({ error: 'The answer could not be made.' }, 502);

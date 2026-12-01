@@ -188,14 +188,16 @@ app:post("/wait", function(req)
   return sent_or_busy(send({ cmd = "wait", on = data.on == true, label = data.label }))
 end)
 
--- Body { url, volume? }: the device fetches and plays the audio (MP3, AAC, WAV) from that URL.
+-- Body { url, volume?, follow? }: the device fetches and plays the audio (MP3, AAC, WAV) from that URL. With
+-- follow, it listens for an answer when the audio ends (a chirp, then up to one clip, as if tapped).
 app:post("/say", function(req)
   local data = body_json(req)
   local url = data and data.url
   if type(url) ~= "string" or #url > 400 or not url:match("^https?://[%w%.%-:]+/") then
     return bad("url must be an http(s) address of 400 characters or fewer")
   end
-  local ok, err = thread.sync.queue_send(VOICE_Q, json.encode({ cmd = "say", url = url, volume = data.volume }), 200)
+  local ok, err = thread.sync.queue_send(VOICE_Q,
+    json.encode({ cmd = "say", url = url, volume = data.volume, follow = data.follow == true or nil }), 200)
   return sent_or_busy(ok, err)
 end)
 

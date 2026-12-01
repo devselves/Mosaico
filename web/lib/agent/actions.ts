@@ -28,13 +28,15 @@ function cleanAction(v: unknown): AgentAction | null {
   return null;
 }
 
+const MAX_ASK = 160;
+
 /**
  * The model's reply as speech plus actions. It is asked for one JSON object,
- * `{ "say": string, "actions": [...] }`; a reply that is not that is spoken as
- * it is, with no actions, so JSON is never read aloud and a stray answer never
- * changes anything.
+ * `{ "say": string, "actions": [...], "ask"?: string }`; a reply that is not that is spoken as
+ * it is, with no actions and no question, so JSON is never read aloud and a stray answer never
+ * changes anything. `ask` is a short question to speak after `say`, or empty.
  */
-export function parseReply(text: string): { say: string; actions: AgentAction[] } {
+export function parseReply(text: string): { say: string; actions: AgentAction[]; ask: string } {
   const trimmed = text.trim();
   const match = trimmed.match(/\{[\s\S]*\}/);
   if (match) {
@@ -42,14 +44,15 @@ export function parseReply(text: string): { say: string; actions: AgentAction[] 
       const data: unknown = JSON.parse(match[0]);
       if (isObj(data) && typeof data.say === 'string' && data.say.trim()) {
         const actions = (Array.isArray(data.actions) ? data.actions : []).map(cleanAction).filter((a): a is AgentAction => a !== null);
-        return { say: data.say.trim(), actions: actions.slice(0, MAX_ACTIONS) };
+        const ask = typeof data.ask === 'string' ? data.ask.trim().slice(0, MAX_ASK) : '';
+        return { say: data.say.trim(), actions: actions.slice(0, MAX_ACTIONS), ask };
       }
     } catch {
       // Not JSON after all.
     }
-    return { say: trimmed.replace(/\{[\s\S]*\}/, '').replace(/```(?:json)?/g, '').trim(), actions: [] };
+    return { say: trimmed.replace(/\{[\s\S]*\}/, '').replace(/```(?:json)?/g, '').trim(), actions: [], ask: '' };
   }
-  return { say: trimmed, actions: [] };
+  return { say: trimmed, actions: [], ask: '' };
 }
 
 export type ActionResult = { ok: boolean; note: string };

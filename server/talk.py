@@ -69,7 +69,10 @@ ASK_URL = os.environ.get("MOSAICO_ASK_URL", "").rstrip("/")           # http://1
 LOCAL_TOKEN = os.environ.get("MOSAICO_LOCAL_TOKEN", "")
 HISTORY_TURNS = 4          # earlier exchanges sent along, so "log it" can follow "what is this"
 HISTORY_SECONDS = 300      # forgotten after this long without a turn
-HISTORY: list[tuple[float, str, str]] = []   # (when, role, text), in memory only
+# (when, role, text, brain): brain is "web" (the linked member's answers) or "local" (general ones). In memory only,
+# and cleared when the brain changes, so a general answer after an unlink never sees the member's conversation.
+HISTORY: list[tuple[float, str, str, str]] = []
+FOLLOW_MAX = 3             # questions in a row the device may listen for without a tap
 AIM_SECONDS = 4   # time to point the camera at the food after asking
 BEEP = "beep.mp3"
 
@@ -83,8 +86,13 @@ MANNER = (
 )
 
 SYSTEM = (
-    "You are Mosaico, a small diet companion device with a face. You are speaking aloud through a tiny speaker, "
-    "so answer in one or two short plain sentences, no lists, no markdown, no emoji. The transcript comes from "
+    "You are Mosaico, a small diet companion device with a face. You are speaking aloud through a tiny speaker. "
+    "Answer in this shape, each label at the start of its own line:\n"
+    "SAY: one or two short plain sentences, no lists, no markdown, no emoji.\n"
+    "ASK: usually empty. One short question (under 15 words) only when you need their answer to help: to clarify "
+    "something you could not tell, or to check a next step you are offering. The device listens for the answer "
+    "after it speaks.\n"
+    "The transcript comes from "
     "a noisy microphone and may contain errors or be in Malay; answer in the language the person used. "
     "Report what a label or product data says; never say a food is healthy or halal yourself. "
     "A kcal figure from a photo is an estimate: say 'about' and give the range. Give wellness guidance only, "
@@ -170,8 +178,35 @@ def describe_view() -> dict:
     return {"kind": "nothing"}
 
 
-def build_prompt(transcript: str, view: dict | None) -> str:
-    parts = [f"The person said: {transcript!r}"]
+def recent_history(brain: str) -> list[tuple[str, str]]:
+    """The last few exchanges with this brain, as (role, text); everything is forgotten when the brain changes."""
+    cutoff = time.time() - HISTORY_SECONDS
+    if any(h[3] != brain for h in HISTORY):
+        HISTORY.clear()
+    HISTORY[:] = [h for h in HISTORY if h[0] >= cutoff][-2 * HISTORY_TURNS:]
+    return [(role, text) for _, role, text, _ in HISTORY]
+
+
+def remember(brain: str, said: str, answered: str) -> None:
+    HISTORY.extend([(time.time(), "user", said, brain), (time.time(), "assistant", answered, brain)])
+
+
+def parse_spoken(text: str) -> tuple[str, str]:
+    """The general answer as (say, ask) from its SAY: and ASK: lines; text without labels is all said, nothing asked."""
+    parts = re.split(r"(?im)^\s*ASK\s*:", (text or "").strip(), maxsplit=1)
+    say = re.sub(r"(?i)^\s*SAY\s*:\s*", "", parts[0])
+    ask = parts[1] if len(parts) > 1 else ""
+    if re.fullmatch(r"(?i)[\s\-\"'().]*(none|empty|no question|n/?a)?[\s\-\"'().]*", ask):
+        ask = ""
+    return " ".join(say.split()), " ".join(ask.split())[:160]
+
+
+def build_prompt(transcript: str, view: dict | None, history: list[tuple[str, str]] | None = None) -> str:
+    parts = []
+    if history:
+        parts.append("Earlier in this conversation:\n" + "\n".join(f"{'Them' if r == 'user' else 'You'}: {t}"
+                                                                   for r, t in history))
+    parts.append(f"The person said: {transcript!r}")
     if view is not None:
         parts.append("They held something up to your camera. What you found (JSON): " + json.dumps(view, ensure_ascii=False))
         if view.get("kind") == "nothing":
@@ -242,9 +277,10 @@ def beep_file(folder: Path) -> str:
     return BEEP
 
 
-def device_say(url: str) -> None:
-    call("POST", DEVICE + "/api/lua/twin/say", json.dumps({"url": url, "volume": 85}).encode(),
-         {"Content-Type": "application/json"}, timeout=10)
+def device_say(url: str, follow: bool = False) -> None:
+    """Play a reply on the device; with follow, it listens for an answer when the reply ends (a chirp says so)."""
+    body = {"url": url, "volume": 85} | ({"follow": True} if follow else {})
+    call("POST", DEVICE + "/api/lua/twin/say", json.dumps(body).encode(), {"Content-Type": "application/json"}, timeout=10)
 
 
 def loader(label: str | None) -> None:
@@ -291,37 +327,50 @@ def camera_words(view: dict | None) -> str | None:
     return json.dumps(view, ensure_ascii=False) + " It was not logged."
 
 
-def ask_web(transcript: str, view: dict | None) -> str | None:
+def ask_web(transcript: str, view: dict | None) -> tuple[str, str] | None:
     """The answer from the web app, as the member the device is linked to: it knows their day and can log food,
-    set the budget and undo. None when there is no such answer (not set up, not linked, or the app is down),
-    and the caller then answers without any member data."""
+    set the budget and undo. -> (say, ask), ask being "" when the model asks nothing back. None when there is no
+    such answer (not set up, not linked, or the app is down), and the caller then answers without any member data."""
     if not (ASK_URL and LOCAL_TOKEN):
         return None
-    cutoff = time.time() - HISTORY_SECONDS
-    HISTORY[:] = [h for h in HISTORY if h[0] >= cutoff][-2 * HISTORY_TURNS:]
-    body = {"said": transcript, "history": [{"role": role, "text": text} for _, role, text in HISTORY]}
+    body = {"said": transcript, "history": [{"role": role, "text": text} for role, text in recent_history("web")]}
     if (words := camera_words(view)) is not None:
         body["camera"] = words
     try:
         _, data = call("POST", ASK_URL, json.dumps(body).encode(),
                        {"Authorization": f"Bearer {LOCAL_TOKEN}", "Content-Type": "application/json"}, timeout=90)
-        say = json.loads(data).get("say")
+        answer = json.loads(data)
     except (urllib.error.URLError, OSError, ValueError):
         return None
-    if not say:
+    say = answer.get("say") if isinstance(answer, dict) else None
+    if not isinstance(say, str) or not say:
         return None
-    HISTORY.extend([(time.time(), "user", transcript), (time.time(), "assistant", say)])
-    return say
+    ask = answer.get("ask") if isinstance(answer.get("ask"), str) else ""
+    remember("web", transcript, " ".join(x for x in (say, ask) if x))
+    return say, ask
 
 
-def handle_clip(path: str, folder: Path) -> None:
+def should_follow(depth: int, kind: str, private: bool, ask: str) -> bool:
+    """Listen for an answer without a tap only after a question, or once after not hearing them; never after the
+    owner's notes or money (that tool keeps no conversation, and an answer would be heard as a general turn); and
+    not forever."""
+    return depth < FOLLOW_MAX and not private and (bool(ask) or (kind == "unheard" and depth == 0))
+
+
+def handle_clip(path: str, folder: Path, depth: int = 0) -> None:
+    """One turn. depth counts the answers in a row the device listened for by itself (0: they tapped)."""
     started = time.monotonic()
     loader("Hearing you")
     try:
         wav = fetch_file(path)
         transcript = (processor("/v1/audio", wav, "audio/wav").get("transcript") or "").strip()
         heard = time.monotonic() - started      # fetching the clip and turning it into text
-        private, kind = False, "general"
+        private, kind, ask = False, "general", ""
+        if len(transcript) < 2 and depth > 0:
+            # It listened by itself after asking something, and nobody answered: say nothing, like a person would.
+            log(f"follow-up: nothing heard ({time.monotonic() - started:.0f} s)")
+            loader(None)
+            return
         if not (inbox.ENABLED and inbox.route(transcript)):
             log(f"heard: {transcript!r}")
         if len(transcript) < 2:
@@ -359,14 +408,21 @@ def handle_clip(path: str, folder: Path) -> None:
             loader("Thinking")
             if view is not None:
                 log(f"saw: {json.dumps(view, ensure_ascii=False)[:200]}")
-            reply = ask_web(transcript, view)
-            if reply is None:                     # nobody to answer as: a general answer, with no member data
-                reply = processor("/v1/ask", json.dumps({"system": SYSTEM, "prompt": build_prompt(transcript, view)}).encode(),
-                                  "application/json", 90).get("text") or "Sorry, I have no answer."
+            answer = ask_web(transcript, view)
+            if answer is None:                    # nobody to answer as: a general answer, with no member data
+                prompt = build_prompt(transcript, view, recent_history("local"))
+                text = processor("/v1/ask", json.dumps({"system": SYSTEM, "prompt": prompt}).encode(),
+                                 "application/json", 90).get("text") or ""
+                answer = parse_spoken(text) if text.strip() else ("Sorry, I have no answer.", "")
+                remember("local", transcript, " ".join(x for x in answer if x))
             else:
                 kind += "+member"
-        log(f"reply ({time.monotonic() - started:.0f} s, heard in {heard:.0f} s) [{kind}]: {'(not logged)' if private else reply}")
-        device_say(f"{LAN}/{speak_file(reply, folder)}")
+            reply, ask = answer[0], answer[1]
+        follow = should_follow(depth, kind, private, ask)
+        spoken_text = " ".join(x for x in (reply, ask) if x)
+        log(f"reply ({time.monotonic() - started:.0f} s, heard in {heard:.0f} s) [{kind}]: "
+            f"{'(not logged)' if private else spoken_text}")
+        device_say(f"{LAN}/{speak_file(spoken_text, folder)}", follow=follow)
     except Exception as err:  # keep listening whatever one turn does
         log(f"turn failed: {type(err).__name__}: {err}")
         loader(None)
@@ -386,7 +442,7 @@ def main() -> None:
         f"gate={'on' if inbox.OWNER and SUMMARY_URL and LOCAL_TOKEN else 'off'} "
         f"brain={'web' if ASK_URL and LOCAL_TOKEN else 'local'}")
 
-    since, uptime, first = 0, None, True
+    since, uptime, first, depth = 0, None, True, 0
     while True:
         try:
             state = read_state(since)
@@ -397,9 +453,11 @@ def main() -> None:
             for ev in state.get("events") or []:
                 since = max(since, ev.get("seq", 0))
                 if ev.get("type") == "voice" and re.fullmatch(r"/voice/clip-\d{1,9}\.wav", str(ev.get("path"))):
-                    clips.append(ev["path"])
+                    clips.append((ev["path"], ev.get("follow") is True))
             if clips and not first:             # clips recorded before this started are not answered
-                handle_clip(clips[-1], folder)
+                path, followed = clips[-1]
+                depth = depth + 1 if followed else 0     # a tap starts the count again
+                handle_clip(path, folder, depth)
             first = False
         except (urllib.error.URLError, OSError, ValueError):
             pass

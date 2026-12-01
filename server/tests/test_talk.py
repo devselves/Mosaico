@@ -38,6 +38,29 @@ def main() -> None:
     say_cmd, say_kw = calls[0]
     assert say_cmd[-2:] == ["-f", "-"] and "-v Bad --help" not in say_cmd and say_kw["input"] == b"-v Bad --help"
 
+    # The general answer's SAY and ASK lines.
+    assert talk.parse_spoken("SAY: You have 400 left.\nASK: Want a dinner idea?") == ("You have 400 left.", "Want a dinner idea?")
+    assert talk.parse_spoken("SAY: Fine.\nASK: none") == ("Fine.", "")
+    assert talk.parse_spoken("SAY: Fine.\nASK:") == ("Fine.", "")
+    assert talk.parse_spoken("Just words, no labels.") == ("Just words, no labels.", ""), "no labels: all said, nothing asked"
+    assert talk.parse_spoken("SAY: Two\nlines.\nASK: Ok?") == ("Two lines.", "Ok?")
+
+    # History: kept per brain, and forgotten when the brain changes (an unlinked answer never sees a member's talk).
+    talk.HISTORY.clear()
+    talk.remember("web", "what did I eat", "Nasi lemak. Want to log dinner?")
+    assert talk.recent_history("web") == [("user", "what did I eat"), ("assistant", "Nasi lemak. Want to log dinner?")]
+    assert talk.recent_history("local") == [] and talk.HISTORY == [], "a general answer does not inherit the member's history"
+    assert "Earlier in this conversation:\nThem: hi\nYou: Hello." in talk.build_prompt("yes", None, [("user", "hi"), ("assistant", "Hello.")])
+
+    # When the device listens again by itself.
+    assert talk.should_follow(0, "general", False, "Want a dinner idea?"), "after a question"
+    assert not talk.should_follow(0, "general", False, ""), "not after a plain answer"
+    assert talk.should_follow(0, "unheard", False, ""), "once after not hearing them"
+    assert not talk.should_follow(1, "unheard", False, ""), "but not again"
+    assert not talk.should_follow(0, "vault", True, "Anything else?") and not talk.should_follow(0, "refused", True, ""), \
+        "never after the owner's notes, money or a refusal"
+    assert not talk.should_follow(talk.FOLLOW_MAX, "general+member", False, "And then?"), "not forever"
+
     # Never the same repair line twice in a row.
     lines = [talk.repair_line() for _ in range(20)]
     assert all(a != b for a, b in zip(lines, lines[1:])) and set(lines) <= set(talk.REPAIRS)

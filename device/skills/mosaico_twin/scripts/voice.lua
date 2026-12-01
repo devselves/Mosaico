@@ -20,6 +20,8 @@ local CLIP_DIR = "/nand/voice"
 local KEEP = 5
 local CHIRP_VOLUME = 45
 local HEARD_TONES = { { 880, 50 }, { 1320, 70 } }   -- rising: "got it"
+local LISTEN_TONES = { { 1320, 40 } }               -- one short tick: "your turn", before the mic opens by itself
+local FOLLOW_GAP_MS = 250        -- after the reply ends, so the mic does not catch the speaker's tail
 
 local function tell_ui(cmd)
   thread.sync.queue_send(CMD_Q, json.encode(cmd), 100)
@@ -133,7 +135,8 @@ local function record_chunks(input, cfg)
   return { path = path, duration_ms = math.floor(got / frame * 1000 / rate), bytes = got + 44, ended = ended }
 end
 
-local function record_clip()
+-- follow: it is listening by itself for the answer to a question it just asked, not because of a tap.
+local function record_clip(follow)
   local cfg = voice_config()
   local input, err = audio.open_input({ sample_rate = 16000, channels = cfg.channels, bits = 16 })
   if not input then
@@ -156,16 +159,17 @@ local function record_clip()
   tell_ui({ cmd = "heard" })      -- the face nods at once; the Mac is told next, then the chirp plays
   -- The file API serves /nand/... as /...
   tell_ui({ cmd = "voice", path = clip.path:gsub("^/nand", ""), duration_ms = clip.duration_ms, bytes = clip.bytes,
-            ended = clip.ended })
+            ended = clip.ended, follow = follow == true or nil })
   chirp(HEARD_TONES)
 end
 
 -- Playback -----------------------------------------------------------------------
 local output, player = nil, nil
+local follow_after = false       -- listen for an answer once the current reply has played to its end
 local function stop_playback()
   if player then pcall(player.close, player) end
   if output then pcall(output.close, output) end
-  player, output = nil, nil
+  player, output, follow_after = nil, nil, false
   tell_ui({ cmd = "speaking", on = false })
 end
 
@@ -196,6 +200,7 @@ end
 local function handle(cmd)
   if cmd.cmd == "say" and type(cmd.url) == "string" then
     play(cmd.url, cmd.volume)
+    follow_after = player ~= nil and cmd.follow == true
   elseif cmd.cmd == "record" then
     want_record = true
   elseif cmd.cmd == "stop" then
@@ -223,7 +228,14 @@ local ok, err = xpcall(function()
       local st = player:poll()
       if st and (st.state == "finished" or st.state == "error" or st.state == "stopped") then
         if st.state == "error" then tell_ui({ cmd = "voice_error", error = "playback failed" }) end
+        local follow = follow_after and st.state == "finished"
         stop_playback()
+        if follow and not want_record then
+          -- It asked a question: a tick, then it listens for the answer as if tapped (one clip, tap to finish).
+          delay.delay_ms(FOLLOW_GAP_MS)
+          chirp(LISTEN_TONES)
+          record_clip(true)
+        end
       end
     end
     period:wait()

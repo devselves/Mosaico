@@ -213,7 +213,7 @@ local function handle(msg, now)
   elseif cmd.cmd == "heard" then
     face:nod()                                   -- the acknowledgement, before the Mac has the clip
   elseif cmd.cmd == "voice" and type(cmd.path) == "string" then
-    push_event("voice", now, { path = cmd.path, duration_ms = cmd.duration_ms })
+    push_event("voice", now, { path = cmd.path, duration_ms = cmd.duration_ms, follow = cmd.follow == true or nil })
   elseif cmd.cmd == "voice_error" then
     st.voice_error = tostring(cmd.error)
   elseif cmd.cmd == "clear" then

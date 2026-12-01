@@ -17,14 +17,20 @@ it is never stored in the repository.
     mosaico.py restart                     restart the device (applies router rule changes)
     mosaico.py demo on|off                 upload and switch on (or off) the tap-through simulated demo
     mosaico.py backup-files DIR            copy every file on the device's storage into DIR (keep it out of git)
+    mosaico.py levels [N]                  how loud the newest N voice clips are (default 5), never what they say
 """
 
 from __future__ import annotations
 
+import io
 import json
+import math
 import os
+import re
 import sys
 import time
+import wave
+from array import array
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -77,6 +83,49 @@ def cmd_ls(path: str) -> None:
     for entry in data.get("entries", []):
         kind = "d" if entry.get("is_dir") else "-"
         print(f"{kind} {entry.get('size', 0):>8} {entry['path']}")
+
+
+def clip_levels(data: bytes, margin_db: float = 12.0) -> dict:
+    """How loud one 16-bit WAV clip is, never what it says: seconds, RMS and peak in dBFS, and the share of
+    100 ms windows at least `margin_db` above the quietest tenth of them (a rough measure of someone speaking)."""
+    with wave.open(io.BytesIO(data)) as w:
+        rate, channels, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
+        frames = w.readframes(w.getnframes())
+    if width != 2:
+        return {"error": f"{8 * width}-bit audio, expected 16"}
+    samples = array("h")
+    samples.frombytes(frames[: len(frames) - len(frames) % 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    mono = samples[::channels] if channels > 1 else samples   # the channel the voice job sends for transcription
+    if not mono:
+        return {"seconds": 0.0, "error": "no samples"}
+    db = lambda x: 20 * math.log10(max(x, 1) / 32768)  # noqa: E731
+    step = max(rate // 10, 1)
+    windows = [math.sqrt(sum(s * s for s in mono[i:i + step]) / len(mono[i:i + step])) for i in range(0, len(mono), step)]
+    floor = sorted(windows)[len(windows) // 10]
+    threshold = max(floor, 1.0) * 10 ** (margin_db / 20)   # digital silence has a floor of 0
+    loud = sum(1 for r in windows if r > threshold)
+    return {"seconds": round(len(mono) / rate, 2), "channels": channels,
+            "rms_db": round(db(math.sqrt(sum(s * s for s in mono) / len(mono))), 1),
+            "peak_db": round(db(max(abs(s) for s in mono)), 1), "floor_db": round(db(floor), 1),
+            "voiced": round(loud / len(windows), 2)}
+
+
+def cmd_levels(count: int) -> None:
+    """Loudness of the newest voice clips on the device, to tell a silent microphone from a quiet speaker."""
+    status, _, payload = request("GET", "/api/files?path=" + urllib.parse.quote("/voice"))
+    entries = json.loads(ok_or_exit(status, payload, "ls /voice")).get("entries", [])
+    number = lambda e: int(m.group(1)) if (m := re.search(r"clip-(\d+)\.wav$", e.get("path", ""))) else -1  # noqa: E731
+    clips = sorted((e for e in entries if number(e) >= 0), key=number)[-count:]
+    if not clips:
+        sys.exit("no clips in /voice yet: tap the screen and speak first")
+    for entry in clips:
+        status, _, data = request("GET", remote_file_path(entry["path"]), timeout=60)
+        if status >= 400:
+            print(f"{entry['path']}: HTTP {status}")
+            continue
+        print(entry["path"], " ".join(f"{k}={v}" for k, v in clip_levels(data).items()))
 
 
 def cmd_get(path: str, out: str | None) -> None:
@@ -252,6 +301,8 @@ def main(argv: list[str]) -> None:
         cmd_boot_rule(args[0] if args else "")
     elif cmd == "restart":
         cmd_restart()
+    elif cmd == "levels":
+        cmd_levels(int(args[0]) if args else 5)
     else:
         sys.exit(f"unknown command {cmd!r}; see --help")
 

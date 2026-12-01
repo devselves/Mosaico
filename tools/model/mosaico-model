@@ -74,6 +74,19 @@ def web_get(base: str, path: str, token: str, timeout: float = 6) -> dict | None
         return None
 
 
+def read_failures(log: Path, marker: str, since: float) -> list[dict]:
+    """Turns that died before answering, as {at, error}: only the time and the error's type name, never its message
+    (it can quote a URL or what was said). Lines with no time are older than the time stamps, so they are left out."""
+    pattern = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) " + re.escape(marker) + r": ([\w.]+)")
+    out = []
+    if log.is_file():
+        for line in log.read_text(errors="replace").splitlines():
+            m = pattern.match(line)
+            if m and (at := datetime.fromisoformat(m.group(1)).timestamp()) >= since:
+                out.append({"at": at, "error": m.group(2)})
+    return out
+
+
 def read_turns(log: Path, marker: str | None = None) -> tuple[list[dict], dict[str, str]]:
     """Every answered turn in the log as {at, total, heard, route, session, setup}, and the latest features line.
 
@@ -387,6 +400,7 @@ def compute() -> dict:
     now = time.time()
 
     turns, features = read_turns(Path(expand(src["talk_log"])), cfg["turns"].get("session_marker"))
+    failed = read_failures(Path(expand(src["talk_log"])), cfg["turns"]["failure_marker"], now - cfg["turns"]["window_days"] * 86400)
     setup = " ".join(sorted(f"{k}={v}" for k, v in features.items())) or None
     wait = src["web_timeout_seconds"]   # above the web app's own board timeout, or a slow board reads as a dead app
     fetched: dict[str, dict | None] = {}
@@ -431,7 +445,7 @@ def compute() -> dict:
     v_bare = {name: len(leaks(cfg, reach_table(cfg, configured | extra), facts)) for name, extra in adds.items()}
     board = board_stats(poller, cfg)
 
-    flat = {"n": stats.get("n", 0), "V": len(found), "V_next": len(found_next)}
+    flat = {"n": stats.get("n", 0), "V": len(found), "V_next": len(found_next), "failed": len(failed)}
     if stats.get("n"):
         flat |= {"E": round(stats["E"], 2), "unheard": round(stats["unheard"], 3)} | {f"p_{r}": round(v, 3) for r, v in stats["p"].items()}
     answering = bool(board) and board["stalls"] < board["n"]
@@ -464,6 +478,10 @@ def compute() -> dict:
                       + (f"; {board_reason(url)}" if url else f"; {cfg['board']['url_env']} is not set"))
     elif board and board["rate"] > board["budget"]:
         alerts.append(f"board read over budget: {board['rate']:.2f}/s > {board['budget']:.2f}/s")
+    if failed:   # a turn that died is not in TURNS at all, so without this it would be invisible
+        last = failed[-1]
+        alerts.append(f"{len(failed)} turn(s) failed in {cfg['turns']['window_days']} d, never answered; "
+                      f"last {last['error']} at {datetime.fromtimestamp(last['at']).strftime('%m-%d %H:%M')} (talk log)")
     if stats.get("n") and stats["n"] < cfg["turns"]["min_turns"]:
         blind.append(f"only {stats['n']} turns (< {cfg['turns']['min_turns']}): the rates are rough")
     if stats.get("n") and stats["n_setup"] == 0:
@@ -499,7 +517,7 @@ def compute() -> dict:
             "speech": speech_cases(stats, cfg), "rule": speech_rule(stats, cfg), "board": board, "phi": phi, "achieved": achieved, "total": total,
             "done": sorted(done), "flat": flat, "before": before, "leaks_next": found_next, "v_each": v_each,
             "guards": sorted(guarded), "dominators": dominators(cfg, configured), "unknown": unknown,
-            "alerts": alerts, "blind": blind, "down": down, "v_bare": v_bare,
+            "alerts": alerts, "blind": blind, "down": down, "v_bare": v_bare, "failed": failed,
             "linked": bool(summary and (summary.get("device") or {}).get("linkedTo")), "web": summary is not None}
 
 

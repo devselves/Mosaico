@@ -114,6 +114,15 @@ def main() -> None:
     turns, _ = model.read_turns(log)
     assert [t["route"] for t in turns] == ["general+member", "food+member"] and turns[0]["heard"] == 9, turns
 
+    # A turn that died is no reply line, so it is counted apart: time and error type only, inside the window.
+    log.write_text("turn failed: OSError: an old line with no time\n"
+                   "2026-01-01T09:00:00 turn failed: HTTPError: HTTP Error 503: http://10.0.0.9/secret\n"
+                   "2026-01-02T09:00:00 turn failed: HTTPError: HTTP Error 503: Service Unavailable\n")
+    since = model.datetime.fromisoformat("2026-01-02T00:00:00").timestamp()
+    failed = model.read_failures(log, "turn failed", since)
+    assert failed == [{"at": model.datetime.fromisoformat("2026-01-02T09:00:00").timestamp(), "error": "HTTPError"}], failed
+    assert len(model.read_failures(log, "turn failed", 0)) == 2 and "secret" not in json.dumps(model.read_failures(log, "turn failed", 0))
+
     # Board: cycle, rate against half the service rate, stalls.
     polls = [{"at": 1000 * i, "ms": 400, "ok": True} for i in range(5)] + [{"at": 5000, "ms": 3500, "ok": False}]
     b = model.board_stats({"polls": polls}, CFG)

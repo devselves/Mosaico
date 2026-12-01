@@ -35,7 +35,7 @@ Nothing about the system is written in the program. It reads `model.json`: `$MOS
 | CHOKE | dominators: `Dom(v) = {v} ∪ ⋂ Dom(p)` over v's predecessors, the nodes every path to a resource passes | the configured edges |
 | NEXT | Shapley value of each open candidate, per hour | `candidates`, `capabilities` |
 | CHANGE | today against the last earlier day saved, numbers and facts gained, lost or newly down; rate and age are left out while every board read fails | the history file (one line a day) |
-| ALERTS | what is wrong now: a leak, safety unknown, a candidate that would open a leak, a guard off, a node down, the web app or board not answering (with why: this Mac off the board's network, or on it but refused), reads over budget | everything above |
+| ALERTS | what is wrong now: a leak, safety unknown, a candidate that would open a leak, a guard off, a node down, the web app or board not answering (with why: this Mac off the board's network, or on it but refused), reads over budget, turns that failed before answering (time and error type only) | everything above, `turns.failure_marker` |
 | BLIND | what the panel cannot see: small samples, no turns under the current setup, no gaps, κ unset, entries whose turns are not logged, nodes with no probe, facts from a process that is not running, values that come from the config | everything above, `turns.logged_entries`, `assumed` |
 
 `mosaico-model --check` prints only the alerts and exits 1 when there is one, for a scheduler or a hook.

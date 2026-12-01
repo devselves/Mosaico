@@ -108,6 +108,12 @@ def main() -> None:
     stats = model.turn_stats(model.read_turns(log)[0], CFG, now)
     assert stats["p_range"] == {"general": (1.0, 1.0)} and "r" not in stats["chain"]
 
+    # A turn answered as the linked member is tagged route+member; it must be counted, not dropped.
+    log.write_text("2026-01-01T10:00:00 reply (18 s, heard in 9 s) [general+member]: a\n"
+                   "2026-01-01T10:01:00 reply (40 s, heard in 8 s) [food+member]: b")
+    turns, _ = model.read_turns(log)
+    assert [t["route"] for t in turns] == ["general+member", "food+member"] and turns[0]["heard"] == 9, turns
+
     # Board: cycle, rate against half the service rate, stalls.
     polls = [{"at": 1000 * i, "ms": 400, "ok": True} for i in range(5)] + [{"at": 5000, "ms": 3500, "ok": False}]
     b = model.board_stats({"polls": polls}, CFG)

@@ -33,7 +33,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-REPLY = re.compile(r"^(?:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) )?reply \((\d+) s(?:, heard in (\d+) s)?\)(?: \[(\w+)\])?: (.*)")
+REPLY = re.compile(r"^(?:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) )?reply \((\d+) s(?:, heard in (\d+) s)?\)(?: \[([\w+]+)\])?: (.*)")
 FEATURES = re.compile(r"^(?:\S+ )?features: (.*)")
 MAX_EXACT = 16  # Shapley is exact up to this many open candidates (2^n subsets)
 

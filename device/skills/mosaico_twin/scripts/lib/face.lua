@@ -17,6 +17,8 @@
 --     and the pupils stay where they stopped, as real ones would.
 --   * Mood: shape and colour approach the target mood exponentially (time constant 0.25 s), not instantly.
 --   * Idle life (breathing, slowly turning lobes, blinks) is muscle, not physics, and stops for "alert".
+--   * face:nod() acknowledges an event: a kick to the squash spring (the whole body nods) and a blink, after
+--     PandAI's rule that a blink means something just arrived. The voice job uses it for "I heard you".
 
 local Face = {}
 Face.__index = Face
@@ -52,6 +54,8 @@ Face.PUPIL_GAIN = 900          -- px/s^2 of pupil acceleration per 1 g in the sc
 Face.PUPIL_FRICTION = 3.5      -- 1/s, rolling friction
 Face.PUPIL_RESTITUTION = 0.4
 Face.MOOD_TAU = 0.25           -- s
+Face.NOD_KICK = -3.0           -- 1/s added to the squash velocity: a dip of about 7%, then it springs back
+Face.BLINK_S = 0.15            -- s, the eyes closed for an acknowledgement
 Face.SUBSTEP = 0.005           -- s, integration step
 
 -- How the sensor axes appear on the screen: screen_x = sx * sensor[ix], screen_y = sy * sensor[iy].
@@ -76,7 +80,13 @@ function Face.new()
     body = { x = 0, y = 0, vx = 0, vy = 0 },
     squash = { s = 0, v = 0 },
     pupils = { { x = 0, y = 0, vx = 0, vy = 0 }, { x = 0, y = 0, vx = 0, vy = 0 } },
+    blink_until = 0,
   }, Face)
+end
+
+function Face:nod()
+  self.squash.v = self.squash.v + Face.NOD_KICK
+  self.blink_until = self.t + Face.BLINK_S
 end
 
 -- Sensor-frame pose (lib/pose.lua) to screen-plane motion, in m/s^2.
@@ -165,7 +175,7 @@ local function tint(rgb, k)
     math.floor(rgb[3] + (255 - rgb[3]) * k)
 end
 
-local function render(screen, color, m, t, cx, cy, radius, body, squash, pupils)
+local function render(screen, color, m, t, cx, cy, radius, body, squash, pupils, blinking)
   local wobble = m.still and 0 or t
   local breathe = m.still and 1 or (1 + 0.02 * math.sin(wobble * 2.0))
   local scale = radius / 150
@@ -209,7 +219,9 @@ local function render(screen, color, m, t, cx, cy, radius, body, squash, pupils)
 
   -- Eyes, with pupils placed by physics when there is a state.
   local blink = 1.0
-  if not m.still then
+  if blinking then
+    blink = 0.15
+  elseif not m.still then
     local phase = wobble % 4.0
     if phase < 0.12 then blink = 0.15 end
   end
@@ -236,7 +248,8 @@ local function render(screen, color, m, t, cx, cy, radius, body, squash, pupils)
 end
 
 function Face:paint(screen, color, cx, cy, radius)
-  return render(screen, color, self.m, self.t, cx, cy, radius, self.body, self.squash.s, self.pupils)
+  return render(screen, color, self.m, self.t, cx, cy, radius, self.body, self.squash.s, self.pupils,
+    self.t < self.blink_until)
 end
 
 -- Stateless drawing, no physics: used for the small face on the radar view and by the tests.

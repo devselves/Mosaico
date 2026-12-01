@@ -210,6 +210,8 @@ local function handle(msg, now)
   elseif cmd.cmd == "speaking" then
     st.speaking = cmd.on == true
     if st.speaking then st.wait_label, st.wait_until = nil, 0 end
+  elseif cmd.cmd == "heard" then
+    face:nod()                                   -- the acknowledgement, before the Mac has the clip
   elseif cmd.cmd == "voice" and type(cmd.path) == "string" then
     push_event("voice", now, { path = cmd.path, duration_ms = cmd.duration_ms })
   elseif cmd.cmd == "voice_error" then
@@ -262,7 +264,8 @@ local function demo_tick(now)
   end
 end
 
--- Tap to talk: a new touch on the screen asks the voice job to record a clip (#42).
+-- Tap to talk: a new touch on the screen asks the voice job to record a clip (#42). While it listens, a tap
+-- means "I'm done"; while it speaks, a tap stops the reply and it listens (they want to talk).
 local function read_touch(now)
   if not touch_ok then return end
   local ok, snap = pcall(screen.touch, screen)
@@ -271,7 +274,9 @@ local function read_touch(now)
   if down and not touching then
     if demo.on then
       if not demo.pending then demo_tap(now) end   -- a tap during speech skips to the next step
-    elseif not st.listening and not st.speaking then
+    elseif st.listening then
+      thread.sync.queue_send(VOICE_Q, json.encode({ cmd = "done" }), 0)
+    else
       thread.sync.queue_send(VOICE_Q, json.encode({ cmd = "record" }), 0)
       push_event("tap", now)
     end

@@ -103,6 +103,9 @@ The board had lost the twin: `/nand/skills/mosaico_twin` and the boot rule were 
 | Lua modules now | `capability` is there (`capability.call(name, payload)`); `mqtt`, `ble`, `fuel_gauge`, `environmental_sensor` and `call_capability` are not |
 | Outbound HTTP | Lua has no HTTP client, but the firmware's `http_request` capability ("call a standard HTTP endpoint with allowlist protection") can be called through `capability`. Not tried, and its allowlist is not known |
 | Wi-Fi | one saved network (`saved_ssid`); when it cannot join, it opens an open setup network `esp-claw-<id>` and closes it again once joined |
+| Microphone in chunks | `input:read(3200)` returns 100 ms of 16 kHz mono PCM; the capture ring behind it holds 5120 bytes (160 ms), so a reader must come back within that. `input:info()` gives `16000, 1, 16, 2` |
+| Microphone level | the stream alternates between digital silence and about -24 dBFS, with or without speech (DC offset under 30 counts). Speech played from the Mac's speaker about half a metre away was only 2 to 5 dB above the non-silent windows, so a loudness threshold cannot tell when someone stops talking. The codec appears to gate or level the signal; not checked in its registers |
+| Speaker and files | `output:play_tone(hz, ms)` works; `output:status()` is not in this build. Lua's `io.open` writes binary files on `/nand`, and a 700 KB string or `table.concat` works |
 
 ## Not verified yet
 

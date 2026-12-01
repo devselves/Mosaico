@@ -323,6 +323,43 @@ do
   check(#out == 1 and out[1].name == "Module", "an unknown type is still announced, as a module")
 end
 
+-- Clip: the WAV header and when a recording stops --------------------------------------
+do
+  local Clip = require("clip")
+  local h = Clip.wav_header(32000, 16000, 1, 16)
+  check(#h == 44 and h:sub(1, 4) == "RIFF" and h:sub(9, 16) == "WAVEfmt " and h:sub(37, 40) == "data", "a 44-byte WAV header")
+  local _, riff_size, _, _, fmt_len, pcm, ch, rate, byte_rate, block, bits, _, data = string.unpack("<c4I4c4c4I4I2I2I4I4I2I2c4I4", h)
+  check(riff_size == 36 + 32000 and fmt_len == 16 and pcm == 1 and ch == 1 and rate == 16000, "header sizes and format")
+  check(byte_rate == 32000 and block == 2 and bits == 16 and data == 32000, "header rates")
+  check(Clip.bytes_for(100, 16000, 2) == 3200 and Clip.bytes_for(5000, 16000, 2) == 160000, "bytes for a duration")
+  check(Clip.bytes_for(1, 22050, 4) % 4 == 0, "always a whole number of frames")
+  check(Clip.ends(3200, 160000, false, 100) == nil, "keeps listening")
+  check(Clip.ends(160000, 160000, false, 5000) == "max", "stops at the length limit")
+  check(Clip.ends(6400, 160000, true, 200) == nil, "a tap in the first 600 ms is the first touch bouncing")
+  check(Clip.ends(64000, 160000, true, 2000) == "tap", "a later tap ends it")
+end
+
+-- Face: the acknowledgement nod --------------------------------------------------------
+do
+  local f = Face.new()
+  step(f, 0.5, "calm", nil)
+  local s0 = fake_screen()
+  f:paint(s0, color, 240, 240, 150)
+  f:nod()
+  local s1 = fake_screen()
+  f:paint(s1, color, 240, 240, 150)
+  local function eye_h(s) for _, c in ipairs(s.calls) do if c.name == "fill_round_rect" then return c.args[4] end end end
+  check(eye_h(s1) < eye_h(s0) * 0.5, "a nod closes the eyes at once")
+  f:update(0.05, "calm", nil)
+  check(f.squash.s < -0.02, "and the body dips, got " .. string.format("%.3f", f.squash.s))
+  step(f, 0.25, "calm", nil)
+  local s2 = fake_screen()
+  f:paint(s2, color, 240, 240, 150)
+  check(eye_h(s2) > eye_h(s1) * 2, "the blink is over after a quarter of a second")
+  step(f, 2.0, "calm", nil)
+  check(math.abs(f.squash.s) < 0.005, "and the body springs back")
+end
+
 if failures > 0 then
   print(failures .. " check(s) failed")
   os.exit(1)

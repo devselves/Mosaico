@@ -2,8 +2,9 @@
 -- the WAV header for raw PCM read from the microphone, and when a recording stops.
 --
 -- There is no end-of-speech detection. Measured on our board (2026-12-01), the microphone stream alternates
--- between digital silence and a level near -24 dBFS whether or not anyone speaks, and speech from about half a
--- metre was only 2 to 5 dB above the rest, so a loudness threshold would either cut people off or never fire.
+-- between 100 ms windows of digital silence and a level near -24 dBFS whether or not anyone speaks (the same
+-- with the recorder and with input:read, so it happens before Lua), and speech from about half a metre was only
+-- 2 to 5 dB above the rest, so a loudness threshold would either cut people off or never fire.
 -- A recording ends at its length limit, or earlier when they tap again to say they are done.
 
 local Clip = {}

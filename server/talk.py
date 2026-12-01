@@ -179,15 +179,17 @@ def describe_view() -> dict:
 
 
 def recent_history(brain: str) -> list[tuple[str, str]]:
-    """The last few exchanges with this brain, as (role, text); everything is forgotten when the brain changes."""
+    """The last few exchanges with this brain, as (role, text). Reading never forgets anything: the web app may
+    still turn the turn down (the device is not linked) and the general answer then needs its own history."""
     cutoff = time.time() - HISTORY_SECONDS
-    if any(h[3] != brain for h in HISTORY):
-        HISTORY.clear()
-    HISTORY[:] = [h for h in HISTORY if h[0] >= cutoff][-2 * HISTORY_TURNS:]
-    return [(role, text) for _, role, text, _ in HISTORY]
+    HISTORY[:] = [h for h in HISTORY if h[0] >= cutoff]
+    return [(role, text) for _, role, text, b in HISTORY if b == brain][-2 * HISTORY_TURNS:]
 
 
 def remember(brain: str, said: str, answered: str) -> None:
+    """Keep an exchange. Everything from the other brain is forgotten first, so an answer after the link changes
+    never sees the conversation from before it."""
+    HISTORY[:] = [h for h in HISTORY if h[3] == brain]
     HISTORY.extend([(time.time(), "user", said, brain), (time.time(), "assistant", answered, brain)])
 
 
@@ -327,13 +329,16 @@ def camera_words(view: dict | None) -> str | None:
     return json.dumps(view, ensure_ascii=False) + " It was not logged."
 
 
-def ask_web(transcript: str, view: dict | None) -> tuple[str, str] | None:
+def ask_web(transcript: str, view: dict | None, follow_up: bool = False) -> tuple[str, str] | None:
     """The answer from the web app, as the member the device is linked to: it knows their day and can log food,
-    set the budget and undo. -> (say, ask), ask being "" when the model asks nothing back. None when there is no
-    such answer (not set up, not linked, or the app is down), and the caller then answers without any member data."""
+    set the budget and undo (not on a follow-up: heard without a tap, it may be noise turned into a word).
+    -> (say, ask), ask being "" when the model asks nothing back. None when there is no such answer (not set up,
+    not linked, or the app is down), and the caller then answers without any member data."""
     if not (ASK_URL and LOCAL_TOKEN):
         return None
     body = {"said": transcript, "history": [{"role": role, "text": text} for role, text in recent_history("web")]}
+    if follow_up:
+        body["followUp"] = True
     if (words := camera_words(view)) is not None:
         body["camera"] = words
     try:
@@ -408,7 +413,7 @@ def handle_clip(path: str, folder: Path, depth: int = 0) -> None:
             loader("Thinking")
             if view is not None:
                 log(f"saw: {json.dumps(view, ensure_ascii=False)[:200]}")
-            answer = ask_web(transcript, view)
+            answer = ask_web(transcript, view, follow_up=depth > 0)
             if answer is None:                    # nobody to answer as: a general answer, with no member data
                 prompt = build_prompt(transcript, view, recent_history("local"))
                 text = processor("/v1/ask", json.dumps({"system": SYSTEM, "prompt": prompt}).encode(),

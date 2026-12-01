@@ -49,7 +49,15 @@ def main() -> None:
     talk.HISTORY.clear()
     talk.remember("web", "what did I eat", "Nasi lemak. Want to log dinner?")
     assert talk.recent_history("web") == [("user", "what did I eat"), ("assistant", "Nasi lemak. Want to log dinner?")]
-    assert talk.recent_history("local") == [] and talk.HISTORY == [], "a general answer does not inherit the member's history"
+    assert talk.recent_history("local") == [], "a general answer does not see the member's history"
+    talk.remember("local", "hello", "Hello. Want a snack idea?")
+    assert all(h[3] == "local" for h in talk.HISTORY), "answering generally forgets the member's conversation"
+    # The app is up but the device is unlinked: ask_web reads the web history, is turned down, and the general
+    # answer that follows must still have its own history (the follow-up "yes" needs the question).
+    assert talk.recent_history("web") == []
+    assert talk.recent_history("local") == [("user", "hello"), ("assistant", "Hello. Want a snack idea?")]
+    talk.remember("web", "log it", "Logged.")
+    assert talk.recent_history("local") == [], "and a member's answer forgets the general one"
     assert "Earlier in this conversation:\nThem: hi\nYou: Hello." in talk.build_prompt("yes", None, [("user", "hi"), ("assistant", "Hello.")])
 
     # When the device listens again by itself.

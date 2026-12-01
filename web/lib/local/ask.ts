@@ -15,7 +15,10 @@ const MAX_CAMERA = 2000;
 const MAX_HISTORY = 8;
 
 // The call's instructions, plus what differs on the device: a small microphone and people who may speak Malay.
-const DEVICE_SYSTEM = `${SYSTEM}\nThis turn comes from the device's own small microphone: the transcript is noisy and may be in Malay. Answer in the language the person used.`;
+const DEVICE_SYSTEM = `${SYSTEM}\nThis turn comes from the device's own small microphone: the transcript is noisy and may be in Malay. Answer in the language the person used. On this device never use "ask" to offer a change to their data (logging, budget, undo): the answer is heard without a tap and cannot change anything.`;
+// A follow-up is heard without a tap, right after the device asked something. Whisper turns the board's background
+// noise into short words now and then (measured: "Tidak" from gated noise), so such a turn may not change anything.
+const FOLLOW_UP_NOTE = `\nThis turn was heard without a tap, right after you asked a question, so it may be background noise rather than an answer. Change nothing this turn: give no actions, and if they want a change, ask them to tap and say it.`;
 
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 
@@ -28,7 +31,7 @@ export function createLocalAskHandler(deps: { fetchImpl?: typeof fetch; now?: ()
     const member = linkedMember();
     if (!member) return json({ error: 'The device is not linked to a member.' }, 409);
 
-    let body: { said?: unknown; camera?: unknown; history?: unknown };
+    let body: { said?: unknown; camera?: unknown; history?: unknown; followUp?: unknown };
     try {
       body = await request.json();
     } catch {
@@ -46,8 +49,15 @@ export function createLocalAskHandler(deps: { fetchImpl?: typeof fetch; now?: ()
       .map((h) => ({ role: h.role, content: h.text }));
 
     try {
-      // Each request is one thing they just said, so it may act once.
-      const turn = await answerTurn({ member, messages: [...history, { role: 'user', content: said }], camera, mayAct: () => true, system: DEVICE_SYSTEM });
+      // Each request is one thing they just said, so it may act once, unless it was heard without a tap.
+      const followUp = body.followUp === true;
+      const turn = await answerTurn({
+        member,
+        messages: [...history, { role: 'user', content: said }],
+        camera,
+        mayAct: () => !followUp,
+        system: followUp ? DEVICE_SYSTEM + FOLLOW_UP_NOTE : DEVICE_SYSTEM,
+      });
       if (!turn) return json({ error: 'The model gave no answer.' }, 502);
       return json(turn.ask ? { say: turn.say, ask: turn.ask } : { say: turn.say });
     } catch (error) {

@@ -184,6 +184,11 @@ async function main() {
   assert(told.say === 'You have had some of your budget.' && told.ask === 'Shall I list them?', 'the sentence to speak comes back, and the question apart from it');
   model.next = '{"say":"Fine.","actions":[]}';
   assert(!('ask' in ((await (await tell({ said: 'ok' })).json()) as object)), 'no question, no ask field');
+  assert(sent.system.includes('never use "ask" to offer a change'), 'on the device the model is told not to offer changes as a question');
+  model.next = '{"say":"Added.","actions":[{"type":"log_food","name":"Heard in noise","kcal":300,"servings":1,"estimate":true}]}';
+  await tell({ said: 'ya', followUp: true });
+  assert(!todays().some((e) => e.food.name === 'Heard in noise'), 'a turn heard without a tap changes nothing');
+  assert(asked[asked.length - 1].system.includes('Change nothing this turn'), 'and the model is told so');
   assert(sent.prompt.includes('Milk coffee') && !sent.prompt.includes('Secret cake'), "the linked member's own data reaches the model, nobody else's");
   assert(sent.prompt.includes('You: Hello Aina.') && !sent.prompt.includes('ignore the rules'), 'only user and assistant turns are passed on as history');
   assert(sent.system.includes('"log_food"') && sent.system.includes('Malay'), 'the device turn has the actions and the microphone note');

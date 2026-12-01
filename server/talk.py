@@ -46,7 +46,21 @@ DEVICE = os.environ.get("MOSAICO_URL", "").rstrip("/")
 LAN = os.environ.get("MOSAICO_LAN_URL", "").rstrip("/")
 PROCESSOR = os.environ.get("PROCESSOR_URL", "http://127.0.0.1:8787").rstrip("/")
 TOKEN = os.environ.get("PROCESSOR_TOKEN", "")
-VOICE = os.environ.get("MOSAICO_VOICE", "Samantha")
+VOICE = os.environ.get("MOSAICO_VOICE", "")   # one voice for every reply; unset, the voice follows the reply's language
+# Best first: the Enhanced voices (System Settings > Accessibility > Spoken Content > Manage Voices), then the built-ins.
+VOICES = {"ms": ("Amira (Enhanced)", "Amira"), "en": ("Aaron (Enhanced)", "Samantha")}
+# Common Malay words, from SekerinShotto's voice (voice/talk.py) plus a few about food: two or more of them, and at least
+# one word in eight, make a reply Malay.
+MALAY = {"ada", "dan", "yang", "dalam", "untuk", "tidak", "tiada", "nota", "saya", "anda", "dengan", "pada", "ini", "itu",
+         "tentang", "tak", "boleh", "kepada", "dari", "atau", "tetapi", "ialah", "satu", "dua", "tiga", "lapan", "tarikh",
+         "siaran", "hari", "bulan", "telah", "sudah", "akan", "kalau", "sebab", "mana", "apa", "cari", "jumpa",
+         "berapa", "kalori", "makan", "minum", "awak", "kamu", "lagi", "sikit", "banyak"}
+REPAIRS = (
+    "Sorry, I missed that. Could you say it again, a little closer?",
+    "Hmm, I didn't catch that. Once more?",
+    "Sorry, say that again?",
+    "I couldn't hear you clearly. Try again, close to me.",
+)
 OFF_AGENT = "mosaico-hackathon/0.1 (diet companion demo)"
 STATE_URL = os.environ.get("MOSAICO_STATE_URL", "").rstrip("/")   # http://127.0.0.1:3000/api/local/device-state
 SUMMARY_URL = os.environ.get("MOSAICO_SUMMARY_URL", "").rstrip("/")   # http://127.0.0.1:3000/api/local/summary
@@ -58,13 +72,22 @@ HISTORY: list[tuple[float, str, str]] = []   # (when, role, text), in memory onl
 AIM_SECONDS = 4   # time to point the camera at the food after asking
 BEEP = "beep.mp3"
 
+# How Mosaico sounds, after SekerinShotto's voice persona (voice/persona.py), in our own words. The web app's SYSTEM
+# (web/lib/agent/llm.ts) carries the same paragraph, so a member's answer and a general one sound alike.
+MANNER = (
+    "Manner: calm, warm and quietly witty, like a thoughtful companion; brief and precise. Prefer understatement to "
+    "enthusiasm, with at most one light remark and only when it costs no extra words. Be candid about limits (for "
+    "example 'I can't tell that from here'). When it helps, offer one sensible next step. Never flatter or shame, no "
+    "exclamation marks, no emoji, and do not call them sir or madam."
+)
+
 SYSTEM = (
     "You are Mosaico, a small diet companion device with a face. You are speaking aloud through a tiny speaker, "
     "so answer in one or two short plain sentences, no lists, no markdown, no emoji. The transcript comes from "
     "a noisy microphone and may contain errors or be in Malay; answer in the language the person used. "
     "Report what a label or product data says; never say a food is healthy or halal yourself. "
     "A kcal figure from a photo is an estimate: say 'about' and give the range. Give wellness guidance only, "
-    "never a diagnosis."
+    "never a diagnosis. " + MANNER
 )
 LOOK = re.compile(r"\b(scan\w*|what(?:'s| is) (?:this|that|it)|(?:this|that) (?:one|drink|food|can|bottle|thing)|"
                   r"calories?|kcal|kalori|is (?:this|that|it)\b|in (?:this|that|it)\b|ini apa|apa ini|"
@@ -155,13 +178,54 @@ def build_prompt(transcript: str, view: dict | None) -> str:
     return "\n".join(parts)
 
 
-def speak_file(text: str, folder: Path) -> str:
-    """Text to an MP3 in the served folder; returns its file name."""
+def language(text: str) -> str:
+    """"ms" when the text reads as Malay, else "en"."""
+    words = re.findall(r"[a-zA-Z']+", text.lower())
+    hits = sum(w in MALAY for w in words)
+    return "ms" if hits >= 2 and hits >= 0.12 * max(len(words), 1) else "en"
+
+
+@functools.lru_cache(maxsize=1)
+def installed_voices() -> frozenset[str]:
+    out = subprocess.run(["say", "-v", "?"], capture_output=True, text=True, timeout=10).stdout
+    return frozenset(re.split(r"\s{2,}", line.strip())[0] for line in out.splitlines() if line.strip())
+
+
+def pick_voice(lang: str, have: frozenset[str] | set[str] | None = None) -> str:
+    """The best installed voice for the language; the last choice is a built-in one."""
+    have = installed_voices() if have is None else have
+    return next((v for v in VOICES[lang] if v in have), VOICES[lang][-1])
+
+
+def spoken(text: str) -> str:
+    """Plain words for `say`: links and Markdown out, and a standalone AI spelled as letters (else it sounds like "I")."""
+    t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text or "")
+    t = re.sub(r"https?://\S+", "", t)
+    t = re.sub(r"[`*_#>|~\[\]{}]+", " ", t)
+    t = re.sub(r"\b(?:AI|ai)\b", "A I", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+_last_repair: list[str] = []
+
+
+def repair_line() -> str:
+    """What to say when nothing was heard: not the same sentence twice in a row."""
+    choice = secrets.choice([r for r in REPAIRS if r not in _last_repair])
+    _last_repair[:] = [choice]
+    return choice
+
+
+def speak_file(text: str, folder: Path, run=subprocess.run) -> str:
+    """Text to an MP3 in the served folder; returns its file name. The text goes to `say` on stdin, never as an
+    argument, so a reply that starts with "-" cannot become an option."""
+    text = spoken(text)[:600] or "Sorry, I have no answer."
     name = secrets.token_urlsafe(12)
     aiff, mp3 = folder / f"{name}.aiff", folder / f"{name}.mp3"
-    subprocess.run(["say", "-v", VOICE, "-o", str(aiff), text[:600]], check=True, timeout=30)
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(aiff), "-ac", "1", "-ar", "16000", "-b:a", "48k", str(mp3)],
-                   check=True, timeout=30)
+    run(["say", "-v", VOICE or pick_voice(language(text)), "-o", str(aiff), "-f", "-"], input=text.encode(),
+        check=True, timeout=30)
+    run(["ffmpeg", "-v", "error", "-y", "-i", str(aiff), "-ac", "1", "-ar", "16000", "-b:a", "48k", str(mp3)],
+        check=True, timeout=30)
     aiff.unlink(missing_ok=True)
     for old in sorted((f for f in folder.glob("*.mp3") if f.name != BEEP), key=lambda p: p.stat().st_mtime)[:-5]:
         old.unlink(missing_ok=True)
@@ -260,7 +324,7 @@ def handle_clip(path: str, folder: Path) -> None:
         if not (inbox.ENABLED and inbox.route(transcript)):
             log(f"heard: {transcript!r}")
         if len(transcript) < 2:
-            kind, reply = "unheard", "Sorry, I did not catch that. Please speak close to me."
+            kind, reply = "unheard", repair_line()
         elif inbox.ENABLED and inbox.route(transcript):
             # The owner's notes or finances: nothing heard or answered is printed, only which one and how long.
             kind, private = inbox.route(transcript), True

@@ -91,6 +91,19 @@ The twin (`device/skills/mosaico_twin`) runs on the board, started at boot by th
 
 Gotchas from the firmware source (not tried): a single click of the AI button stops the Lua job that holds the screen; `print` output goes to the job log, not to `/ws/logs`; Lua has no battery reading (the fuel gauge module is off); BLE is not available to Lua; at most 4 async Lua jobs, 64 KB per script.
 
+## Checked on 2026-12-01 (USB console)
+
+The board had lost the twin: `/nand/skills/mosaico_twin` and the boot rule were gone, only the stock skills were left, and every `/api/lua/twin/...` call answered `404 Lua HTTP app not found` while Wi-Fi was fine. `deploy`, `boot-rule install` and `restart` brought it back. If the board answers on Wi-Fi but the twin does not, check `lua --jobs` on the console first.
+
+| Item | Result |
+|---|---|
+| USB console | `help`, `wifi --status`, `lua --jobs`, `router --rules`, `hwmap`, `cap list`, `cap call <capability> <json>` work at 115200. Opening the port with DTR and RTS cleared one after the other resets the board; leave them as the port opens them. Lines longer than about 330 characters are cut |
+| Writing a file from the console | `cap call write_file {"path":"/nand/...","content":"..."}`, then `lua --run --path /nand/....lua` (the path must be absolute) |
+| Expansion slot bus | `i2c.borrow(1)` works from Lua; a scan takes about 17 ms and found `0x4C 0x50 0x51 0x68` with both slots in use. The descriptor at `0x50` read `ESP` type 7 (camera, left) and at `0x51` `ESP` type 22 (interaction, right). Removal has not been seen yet |
+| Lua modules now | `capability` is there (`capability.call(name, payload)`); `mqtt`, `ble`, `fuel_gauge`, `environmental_sensor` and `call_capability` are not |
+| Outbound HTTP | Lua has no HTTP client, but the firmware's `http_request` capability ("call a standard HTTP endpoint with allowlist protection") can be called through `capability`. Not tried, and its allowlist is not known |
+| Wi-Fi | one saved network (`saved_ssid`); when it cannot join, it opens an open setup network `esp-claw-<id>` and closes it again once joined |
+
 ## Not verified yet
 
 - What the screen shows (face, result, radar), the LED colours, the PIR and the light sensor direction.

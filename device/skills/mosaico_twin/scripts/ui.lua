@@ -1,4 +1,5 @@
--- Mosaico twin, UI job: owns the screen, the IMU, the PIR, the light sensor and the LEDs.
+-- Mosaico twin, UI job: owns the screen, the IMU, the PIR, the light sensor and the LEDs, and watches the
+-- two expansion slots.
 -- Started by twin.lua. Receives commands on the "twin_cmd" queue and publishes its state
 -- on "twin_state" (both JSON strings). docs/contracts.md, sections 1 and 4.
 
@@ -12,6 +13,7 @@ local Face = require("lib.face")
 local Radar = require("lib.radar")
 local Compass = require("lib.compass")
 local Steps = require("lib.steps")
+local Modules = require("lib.modules")
 
 local CMD_Q, STATE_Q, VOICE_Q = "twin_cmd", "twin_state", "twin_voice"
 local TICK_MS = 50                 -- 20 Hz sensors, 10 Hz drawing
@@ -22,6 +24,10 @@ local PIR_GPIO, LDR_GPIO, LED_GPIO, LED_COUNT = 5, 46, 38, 6
 local RESULT_MS = 30000
 local FOCUS_MS = 2500
 local MAX_EVENTS = 10
+local SLOT_BUS = 1                 -- the expansion-slot I2C bus the board brings up (bsp_subboard)
+local SLOT_SCAN_TICKS = 30         -- a scan takes about 17 ms, so every 1.5 s rather than every tick
+local MODULE_CARD_MS, CARD_SLIDE_MS = 3500, 350
+local STATE_MAX = 4000             -- the state queue's items are 4096 bytes (twin.lua)
 
 local function try(fn, ...)
   local ok, value = pcall(fn, ...)
@@ -60,6 +66,10 @@ local mag_mod = try(require, "magnetometer")
 local mag, mag_err = nil, nil
 if mag_mod then mag, mag_err = try(mag_mod.new, { device = "magnetometer_1" }) end
 if not mag then hw_errors.compass = tostring(mag_err) end
+
+local i2c_mod = try(require, "i2c")
+if not i2c_mod then hw_errors.modules = "i2c unavailable" end
+local modules = Modules.new()
 local calibration = "none"
 if mag and storage and try(storage.exists, CAL_FILE) then
   local ok, cal = pcall(json.decode, try(storage.read_file, CAL_FILE) or "")
@@ -124,6 +134,7 @@ local st = {
   seq = 0,
   heading = nil,
   calibrating_until = 0,
+  module_card = nil,   -- { name, slot, attached, at, ends } while a plugged or pulled module is announced
 }
 
 local function push_event(kind, now, extra)
@@ -334,6 +345,47 @@ local function read_slow()
   end
 end
 
+-- Expansion slots: borrow the slot bus, scan it, and announce a module plugged in or pulled out. Any I2C
+-- error keeps what was known (it is never taken as a removal), and every device and the bus are closed
+-- again, since a handle left open on 0x50 would keep the camera driver from its EEPROM.
+local function read_type(bus, addr)
+  local ok_d, dev = pcall(bus.device, bus, addr)
+  if not ok_d then return nil end
+  local ok_r, raw = pcall(dev.read, dev, 4, 0)
+  pcall(dev.close, dev)
+  return ok_r and Modules.type_of(raw) or nil
+end
+
+local function read_modules(now)
+  if not i2c_mod then return end
+  local ok_b, bus = pcall(i2c_mod.borrow, SLOT_BUS)
+  if not ok_b then
+    hw_errors.modules = tostring(bus)
+    return
+  end
+  local ok_s, found = pcall(bus.scan, bus)
+  local present = nil
+  if ok_s and type(found) == "table" then
+    present = {}
+    for _, addr in ipairs(found) do present[addr] = true end
+    hw_errors.modules = nil
+  else
+    hw_errors.modules = tostring(found)
+  end
+  local ok_u, changes = pcall(modules.update, modules, present, function(addr) return read_type(bus, addr) end)
+  pcall(bus.close, bus)
+  if not ok_u then
+    hw_errors.modules = tostring(changes)
+    return
+  end
+  for _, c in ipairs(changes) do
+    push_event("module", now, { slot = c.slot, module = c.name, attached = c.attached })
+    st.module_card = { name = c.name, slot = c.slot, attached = c.attached, at = now, ends = now + MODULE_CARD_MS }
+    st.focus_until = math.max(st.focus_until, now + 1500)
+    if not st.verdict then leds(c.attached and { 20, 160, 60 } or { 160, 90, 0 }) end
+  end
+end
+
 -- Drawing ----------------------------------------------------------------------
 local function waiting(now)
   return st.wait_label ~= nil and now < (st.wait_until or 0)
@@ -398,12 +450,27 @@ local function draw(now)
       screen:text(math.max(8, (W - ww) // 2), math.floor(H * 0.90), who, { font_size = 20, color = operator and "#9fd8c4" or "#5f8f80" })
     end
   end
+  local card = st.module_card
+  if card then
+    -- Slides up from the bottom edge, holds, and slides back down; green for plugged in, amber for pulled out.
+    local p = math.max(0, math.min(1, (now - card.at) / CARD_SLIDE_MS, (card.ends - now) / CARD_SLIDE_MS))
+    local ease = 1 - (1 - p) * (1 - p)
+    local ch = 96
+    local y = H - math.floor(ease * (ch + 24))
+    screen:fill_round_rect(24, y, W - 48, ch, 24, card.attached and color(20, 120, 80) or color(120, 74, 16))
+    local title = card.name .. (card.attached and " connected" or " removed")
+    local tw = screen:measure_text(title, { font_size = 30 })
+    screen:text(math.max(32, (W - tw) // 2), y + 16, title, { font_size = 30, color = "#ffffff" })
+    local where = card.slot == "left" and "< left slot" or "right slot >"
+    local sw = screen:measure_text(where, { font_size = 20 })
+    screen:text(math.max(32, (W - sw) // 2), y + 58, where, { font_size = 20, color = "#d8f0e6" })
+  end
   screen:present()
 end
 
 -- State out --------------------------------------------------------------------
 local function publish(now)
-  local out = json.encode({
+  local state = {
     face = { mood = current_mood(now) },
     environment = {
       pose = pose.state,
@@ -428,8 +495,14 @@ local function publish(now)
     demo = demo.on and { step = demo.i, steps = #demo.steps } or nil,
     voice = { listening = st.listening == true, speaking = st.speaking == true, error = st.voice_error,
               waiting = waiting(now) and st.wait_label or nil },
+    modules = modules:summary(),
     uptime = system.uptime(),
-  })
+  }
+  local out = json.encode(state)
+  if #out > STATE_MAX then   -- too big for the queue: the events go first (the web app keeps its own copy)
+    state.events = nil
+    out = json.encode(state)
+  end
   local sent = thread.sync.queue_send(STATE_Q, out, 0)
   if not sent then
     thread.sync.queue_recv(STATE_Q, 0) -- drop the oldest so the newest always fits
@@ -457,8 +530,17 @@ local ok, err = xpcall(function()
     last_tick = now
     if tick % 5 == 0 then read_slow() end
     if st.calibrating_until > 0 or tick % 5 == 2 then read_compass(now) end
+    if tick % SLOT_SCAN_TICKS == 7 then
+      local ok_m, err_m = pcall(read_modules, now)
+      if not ok_m then hw_errors.modules = tostring(err_m) end
+    end
+    if st.module_card and now >= st.module_card.ends then
+      st.module_card = nil
+      if not st.verdict then leds(nil) end
+    end
     -- Power: redraw at 10 Hz while something happens, 4 Hz at rest (the 65 mAh battery drains fast).
     local active = st.listening or st.speaking or waiting(now) or (st.verdict ~= nil) or pose.state ~= "still"
+      or st.module_card ~= nil
     if (active and tick % 2 == 0) or (not active and tick % 5 == 0) then draw(now) end
     if tick % 5 == 0 then publish(now) end
     if tick % 1200 == 600 then                      -- once a minute

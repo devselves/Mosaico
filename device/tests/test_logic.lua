@@ -290,6 +290,39 @@ do
   check(h and (h <= 15 or h >= 345), "a 6 degree tilt keeps the heading near 0, got " .. tostring(h))
 end
 
+-- Modules (expansion slots) ---------------------------------------------------
+do
+  local Modules = require("modules")
+  check(Modules.type_of("ESP\7rest") == 7 and Modules.type_of("XYZ\7") == nil and Modules.type_of(nil) == nil,
+    "a descriptor starts with ESP and its type byte")
+  local types = { [0x50] = 0x07, [0x51] = 0x16 }
+  local reads = 0
+  local read = function(addr) reads = reads + 1; return types[addr] end
+  local m = Modules.new()
+  -- The board as found: camera left, interaction right, plus two other chips on the bus.
+  local both = { [0x4C] = true, [0x50] = true, [0x51] = true, [0x68] = true }
+  check(#m:update(both, read) == 0, "the first scan announces nothing")
+  local s = m:summary()
+  check(s.left == "Camera" and s.right == "Interaction" and reads == 2, "the first scan names both modules")
+  check(#m:update(nil, read) == 0 and m:summary().right == "Interaction", "a failed scan changes nothing")
+  local left_only = { [0x50] = true }
+  check(#m:update(left_only, read) == 0, "one scan without the right module is not yet a removal")
+  check(#m:update(both, read) == 0 and m:summary().right == "Interaction", "a bounce back cancels it")
+  m:update(left_only, read)
+  local out = m:update(left_only, read)
+  check(#out == 1 and out[1].slot == "right" and out[1].attached == false and out[1].name == "Interaction",
+    "two scans in a row without it: the interaction module was removed")
+  check(m:summary().right == false, "the right slot is empty now")
+  types[0x51] = 0x12
+  m:update(both, read)
+  out = m:update(both, read)
+  check(#out == 1 and out[1].attached and out[1].name == "Thermal" and out[1].type == 0x12, "a thermal module plugged in")
+  types[0x50] = 0x99
+  m:update({ [0x51] = true }, read); m:update({ [0x51] = true }, read)
+  m:update(both, read); out = m:update(both, read)
+  check(#out == 1 and out[1].name == "Module", "an unknown type is still announced, as a module")
+end
+
 if failures > 0 then
   print(failures .. " check(s) failed")
   os.exit(1)

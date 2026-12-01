@@ -5,11 +5,11 @@ The ESP-Mosaico side of ScamSOS: the environment awareness lane. See [docs/contr
 | Path | What |
 |---|---|
 | `skills/mosaico_twin/scripts/twin.lua` | the twin's HTTP job: serves `/api/lua/twin/...`, captures, starts `ui.lua` |
-| `skills/mosaico_twin/scripts/ui.lua` | the twin's UI job: screen, IMU posture, PIR, light sensor, LEDs |
+| `skills/mosaico_twin/scripts/ui.lua` | the twin's UI job: screen, IMU posture, PIR, light sensor, LEDs, expansion modules plugged in or pulled out |
 | `skills/mosaico_twin/scripts/voice.lua` | the twin's voice job: push to talk on the left touch key (5 s clip), plays replies from a URL |
 | `skills/mosaico_twin/scripts/dev/` | probe scripts, started with `POST /api/lua/twin/dev {"name": ...}` |
-| `skills/mosaico_twin/scripts/lib/` | pure logic, tested on the Mac: `pose.lua`, `face.lua`, `radar.lua` |
-| `tools/mosaico.py` | a small client for the device's HTTP API: files, twin routes, deploy, boot rule, restart |
+| `skills/mosaico_twin/scripts/lib/` | pure logic, tested on the Mac: `pose.lua`, `face.lua`, `radar.lua`, `modules.lua` |
+| `tools/mosaico.py` | a small client for the device's HTTP API: files, twin routes, deploy, boot rule, restart, voice clip levels |
 | `tools/radar_feed.py` | turns reapan's BLE `scan.json` into twin radar nodes, for the web app and the device |
 | `tests/` | `lua device/tests/test_logic.lua` and `python3 device/tests/test_radar_feed.py` |
 | `backup/router_rules.stock.json` | the board's router rules as shipped, to restore if ours break something |

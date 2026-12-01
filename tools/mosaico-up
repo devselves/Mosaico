@@ -54,7 +54,11 @@ case "${1:-up}" in
     [ -n "${TMUX:-}" ] && echo "warning: inside tmux; the board may be unreachable from here"
     mkdir -p "$LOGS"; chmod 700 "$LOGS"
     stop
-    [ -d "$ROOT/web/.next" ] || (cd "$ROOT/web" && pnpm -s build) || exit 1
+    # Build when there is no build, or when the app's code changed since the last one (else a restart serves old code).
+    stale=$(find "$ROOT/web/app" "$ROOT/web/lib" "$ROOT/web/components" -newer "$ROOT/web/.next/BUILD_ID" -type f -print -quit 2>/dev/null)
+    if [ ! -f "$ROOT/web/.next/BUILD_ID" ] || [ -n "$stale" ]; then
+      echo "building the web app (its code changed)"; (cd "$ROOT/web" && pnpm -s build) || exit 1
+    fi
     (cd "$ROOT/web" && PORT="$PORT" nohup pnpm start >> "$LOGS/web.log" 2>&1 &)
     for _ in $(seq 1 20); do curl -s -m 2 -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 1; done
     lan=$(ipconfig getifaddr "$(route -n get "$(echo "$DEVICE" | sed -E 's#https?://([^:/]+).*#\1#')" 2>/dev/null | awk '/interface:/{print $2}')" 2>/dev/null)

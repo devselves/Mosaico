@@ -4,7 +4,8 @@ The local media processor: reads images and audio on this Mac with SekerinShotto
 
 | File | What |
 |---|---|
-| `processor.py` | the HTTP service: `GET /v1/health`, `POST /v1/image`, `POST /v1/audio` |
+| `processor.py` | the HTTP service: `GET /v1/health`, `POST /v1/image`, `POST /v1/audio`. Whisper stays loaded through SekerinShotto's keep-warm helper (`python -m sekerinshotto.voice.hear`): about 0.9 s a clip instead of 4 to 7 s, for about 1.5 GB of memory while it runs. `PROCESSOR_ASR_WARM=0` loads it per clip instead. A helper that stops answering is killed and the clip is read the cold way |
+| `tests/test_warm.py` | the warm Whisper client against stand-in helpers: answers, deadlines, a helper that dies or never starts |
 | `nutrition.py` | reads kcal and serving size from nutrition label text (Malay and English labels) |
 | `tests/test_nutrition.py` | parser checks, standard Python |
 | `tests/test_processor.py` | end to end: starts the service, sends a rendered label and a rendered EAN-13 barcode, checks auth and clean-up |

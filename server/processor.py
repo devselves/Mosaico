@@ -10,7 +10,8 @@ Run it with SekerinShotto's own Python environment, which has the Apple Vision b
 
     PROCESSOR_TOKEN=... ~/.local/share/uv/tools/sekerinshotto/bin/python server/processor.py
 
-Environment: PROCESSOR_TOKEN (required), PROCESSOR_PORT (default 8787).
+Environment: PROCESSOR_TOKEN (required), PROCESSOR_PORT (default 8787), PROCESSOR_ASR_WARM (default 1: keep Whisper
+loaded, about 1.5 GB of memory for as long as this runs; 0 loads it for each clip, about 11 s more per clip).
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import select
+import subprocess
 import sys
 import tempfile
 import threading
@@ -81,8 +84,115 @@ def read_image(path: Path) -> dict:
     }
 
 
+class WarmError(RuntimeError):
+    """The warm helper did not answer in time or at all: the clip is transcribed the cold way instead."""
+
+
+class WarmWhisper:
+    """Whisper kept loaded, so a clip takes about a second instead of loading the 1.5 GB model each time (about 11 s).
+
+    It runs SekerinShotto's own keep-warm helper (`python -m sekerinshotto.voice.hear`): the same model, the same
+    language setting (Malay, which also hears English) and the same guards against invented text as
+    `speech.transcribe`. One wav path per line in, one JSON line out. The helper exits by itself after 10 minutes
+    without a request, so `keep_alive` sends it half a second of silence every few minutes (it answers that in
+    milliseconds, before the model runs). Every wait has a deadline: a helper that stops answering is killed and
+    the caller falls back to the cold path. Callers hold HEAVY, so one request at a time."""
+
+    START_S = 120          # loading the model: about 11 s, much longer on its first download
+    ANSWER_S = 60
+
+    def __init__(self, cmd: list[str] | None = None) -> None:
+        self.cmd = cmd
+        self.proc: subprocess.Popen | None = None
+        self.ready = False
+
+    @staticmethod
+    def silence() -> Path:
+        """Half a second of silence: the helper's warm-up (it compiles the GPU kernels) and the keep-alive."""
+        warm = Path(tempfile.gettempdir()) / "mosaico-processor-warm.wav"
+        if not warm.exists():
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "0.5",
+                            str(warm)], check=True, timeout=30)
+        return warm
+
+    def _default_cmd(self) -> list[str]:
+        return [sys.executable, "-m", "sekerinshotto.voice.hear", str(self.silence())]
+
+    def start(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            return
+        self.proc = subprocess.Popen(self.cmd or self._default_cmd(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, text=True)
+        self.ready = False
+
+    def _line(self, seconds: float) -> str:
+        assert self.proc and self.proc.stdout
+        readable, _, _ = select.select([self.proc.stdout], [], [], seconds)
+        line = self.proc.stdout.readline() if readable else ""
+        if not line:
+            self.stop()
+            raise WarmError("the Whisper helper stopped answering")
+        return line
+
+    def transcribe(self, wav: Path) -> str:
+        self.start()
+        if not self.ready:
+            if self._line(self.START_S).strip() != "ready":
+                self.stop()
+                raise WarmError("the Whisper helper did not start")
+            self.ready = True
+        try:
+            self.proc.stdin.write(str(wav) + "\n")
+            self.proc.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            self.stop()
+            raise WarmError("the Whisper helper has gone")
+        try:
+            reply = json.loads(self._line(self.ANSWER_S))
+        except json.JSONDecodeError:
+            reply = {}
+        if not isinstance(reply.get("text"), str):
+            self.stop()
+            raise WarmError("the Whisper helper could not read the clip")
+        return reply["text"]
+
+    def keep_alive(self) -> None:
+        try:
+            self.transcribe(self.silence())
+        except (WarmError, OSError, subprocess.SubprocessError):
+            pass                                  # started again by the next clip
+
+    def stop(self) -> None:
+        proc, self.proc, self.ready = self.proc, None, False
+        if proc and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+WARM = WarmWhisper() if os.environ.get("PROCESSOR_ASR_WARM", "1") != "0" else None
+KEEP_ALIVE_S = 300
+
+
+def keep_warm() -> None:
+    """Background: load the model now and keep it loaded, without making a clip wait for a keep-alive."""
+    while WARM:
+        if HEAVY.acquire(blocking=False):
+            try:
+                WARM.keep_alive()
+            finally:
+                HEAVY.release()
+        time.sleep(KEEP_ALIVE_S)
+
+
 def read_audio(path: Path, work: Path) -> dict:
     _, speech = _ss()
+    if WARM:
+        try:
+            text = WARM.transcribe(path)
+            return {"transcript": text, "segments": [{"t": 0.0, "text": text}] if text else [], "model": speech.MODEL,
+                    "warm": True}
+        except WarmError:
+            pass                                  # the cold way below: slower, never wrong
     result = speech.transcribe(path, work)
     segments = result.get("segments", [])
     out = {"transcript": " ".join(s.get("text", "").strip() for s in segments).strip(),
@@ -214,7 +324,11 @@ def main() -> None:
     if len(TOKEN) < 16:
         sys.exit("set PROCESSOR_TOKEN to a random string of 16 characters or more")
     server = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"mosaico processor on http://{HOST}:{PORT} ({json.dumps(health())})", flush=True)
+    status = health()
+    if WARM and status.get("speech"):
+        threading.Thread(target=keep_warm, daemon=True).start()
+    print(f"mosaico processor on http://{HOST}:{PORT} ({json.dumps(status)}, "
+          f"whisper {'kept loaded' if WARM and status.get('speech') else 'loaded per clip'})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

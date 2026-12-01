@@ -9,7 +9,8 @@ No browser and no Agora call needed. This runs on the Mac and does the thinking:
     -> Claude writes one or two spoken sentences (/v1/ask, Claude Code on this Mac)
     -> macOS `say` -> MP3 -> the device fetches and plays it (POST /api/lua/twin/say)
 
-Expect roughly 20 s per turn: the speech model loads on every clip. Run either this or the web app's Agora
+Hearing takes about a second when the processor keeps Whisper loaded (its default), 4 to 7 s more when it does
+not; a reply from Claude takes 3 to 5 s. Run either this or the web app's Agora
 bridge, not both, or the device gets two answers. What leaves the Mac: the transcript and, for food photos,
 the photo go to Anthropic through Claude Code; a barcode number goes to Open Food Facts.
 

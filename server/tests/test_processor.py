@@ -87,7 +87,8 @@ def call(port, method, path, token=None, body=None, ctype=None, host=None):
 def main() -> None:
     token, port = secrets.token_urlsafe(24), free_port()
     before = set(glob.glob(os.path.join(tempfile.gettempdir(), "mosaico-proc-*")))
-    env = {**os.environ, "PROCESSOR_TOKEN": token, "PROCESSOR_PORT": str(port)}
+    # No warm Whisper here: these checks send no audio, and loading the model would hold 1.5 GB for nothing.
+    env = {**os.environ, "PROCESSOR_TOKEN": token, "PROCESSOR_PORT": str(port), "PROCESSOR_ASR_WARM": "0"}
     proc = subprocess.Popen([sys.executable, str(SERVER)], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True)
     try:

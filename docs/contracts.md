@@ -174,7 +174,7 @@ Daily totals (kcal in) come from summing entries per local day (Asia/Kuala_Lumpu
 |---|---|---|
 | `GET /v1/health` | | `{ ok, ocr, speech }` |
 | `POST /v1/image` | image bytes (`image/jpeg`, `image/png`, `image/heic`), up to 20 MB | `{ status: ok \| empty, width, height, text, lines: [{ text, conf }], barcodes: [{ symbology, kind, payload }], urls: [{ url, domain }], nutrition: { read: label \| none, kcalPerServing?, kcalPer100g?, servingSize?, energyLine? }, secretsRemoved, elapsedMs }`; `symbology` is for example `EAN13` or `QR`; `422` for a file it cannot open |
-| `POST /v1/audio` | audio bytes (wav, mp3, m4a, aac, ogg, webm), up to 25 MB | `{ transcript, segments: [{ t, text }], model, skipped?, elapsedMs }`; about 10 s per request |
+| `POST /v1/audio` | audio bytes (wav, mp3, m4a, aac, ogg, webm), up to 25 MB | `{ transcript, segments: [{ t, text }], model, skipped?, warm?, elapsedMs }`; about 0.9 s per short clip with Whisper kept loaded (`warm: true`, one segment; the default, `PROCESSOR_ASR_WARM`), 4 to 7 s when it loads per clip |
 
 | `POST /v1/food-photo` | image bytes (`image/jpeg`, `image/png`), up to 8 MB | `{ isFood, dish, items, kcalLow, kcalHigh, portion, confidence, estimate: true, source: "claude-vision", leftThisMac: true, elapsedMs }`, or `{ isFood: false }`; about 7 to 10 s |
 | `POST /v1/ask` | `{ "prompt": string, "system"?: string }` (JSON, each up to 12 000 characters) | `{ text, leftThisMac: true, elapsedMs }`; about 4 to 5 s |

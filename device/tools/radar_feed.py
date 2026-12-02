@@ -7,7 +7,7 @@ matches the terminal one. No raw Bluetooth address and no advertised name of a s
 script: nodes carry a short hash label, and a name only when the user registered the device in reapan.
 
     radar_feed.py                       print one RadarState
-    radar_feed.py --out FILE            write it atomically to FILE (the web app reads RADAR_JSON)
+    radar_feed.py --out FILE            write it atomically to FILE (the web app does not read it yet: docs/radar.md)
     radar_feed.py --device              also POST it to the device (MOSAICO_URL)
     radar_feed.py --every 2 --out FILE --device    keep going
 

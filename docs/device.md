@@ -82,7 +82,7 @@ The twin (`device/skills/mosaico_twin`) runs on the board, started at boot by th
 | Light sensor (GPIO 46) | the ESP32-S31 rejects `ATTEN_DB_12`, so the default is used. Raw 0 under bright light, so the channel is taken as inverted (percent = (2196 − raw) / 2196); not yet checked by covering it |
 | PIR (GPIO 5) | reads; not yet checked by waving at it |
 | LEDs (WS2812 on GPIO 38, 6 LEDs) | the strip opens without error; colours not yet seen |
-| Face, result and radar on the screen | the routes accept them and the state reflects them; **not yet seen on the screen** |
+| Face, result and radar on the screen | the routes accept them and the state reflects them; **not yet seen on the screen** (radar status: [radar.md](radar.md)) |
 | Empty Lua tables in JSON | encode as `{}`, so the twin omits `events` when there are none |
 | Gyroscope | 65.536 counts per °/s; at rest 0.1 to 0.3 °/s; a pick-up 36 to 260 °/s, which is what detects gentle lifts |
 | Microphone (Lua `audio`) | records 16 kHz mono WAV while the twin runs (3 s = 96 KB); the level never drops below about 2600 RMS, so expect a noise floor; speech not yet checked |

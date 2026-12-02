@@ -1,6 +1,6 @@
 #!/bin/bash
-# mosaico-up -- start, stop or check the two services on this Mac that talk to the board:
-# the web app (the one reader of the board) and direct talk (tap, speak, it answers).
+# mosaico-up -- start, stop or check the services on this Mac that talk to the board: the web app (the one
+# reader of the board), direct talk (tap, speak, it answers) and, with MOSAICO_RADAR_FILE set, the radar feed.
 #
 #   tools/mosaico-up            start both (replacing any that are running)
 #   tools/mosaico-up status     what is running, and whether this window can reach the board
@@ -22,6 +22,8 @@ PORT="${MOSAICO_WEB_PORT:-3000}"
 TALK_PORT="${MOSAICO_TALK_PORT:-8791}"
 LOCAL="http://127.0.0.1:$PORT/api/local"
 DEVICE="${DEVICE_BASE_URL:-}"
+RADAR_FILE="${MOSAICO_RADAR_FILE:-}"; RADAR_FILE="${RADAR_FILE/#\~/$HOME}"
+SCAN="${DEVICE_MCP_STATE:-$HOME/.local/share/device-mcp}/scan.json"
 
 can_reach() {  # with python, the way direct talk does, so it shows what the services will see
   python3 - "$DEVICE" <<'EOF'
@@ -35,6 +37,7 @@ EOF
 
 stop() {
   pkill -f "$ROOT/server/talk.py" 2>/dev/null; pkill -f "server/talk.py" 2>/dev/null
+  pkill -f "device/tools/radar_feed.py" 2>/dev/null
   for pid in $(lsof -nP -t -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null); do kill "$pid" 2>/dev/null; done
   sleep 1
 }
@@ -42,6 +45,14 @@ stop() {
 status() {
   lsof -nP -t -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1 && echo "web app      running on :$PORT" || echo "web app      not running"
   pgrep -f "server/talk.py" >/dev/null && echo "direct talk  running" || echo "direct talk  not running"
+  if [ -z "$RADAR_FILE" ]; then
+    echo "radar feed   off (set MOSAICO_RADAR_FILE in web/.env.local; see docs/radar.md)"
+  else
+    pgrep -f "device/tools/radar_feed.py" >/dev/null && echo "radar feed   running" || echo "radar feed   not running"
+    # reapan scans only while its radar popup is open, so a quiet scanner is normal.
+    age=$([ -f "$SCAN" ] && echo $(( $(date +%s) - $(stat -f %m "$SCAN") )))
+    [ -n "$age" ] && [ "$age" -le 5 ] && echo "BLE scanner  scanning" || echo "BLE scanner  not scanning (open radar-popup to scan)"
+  fi
   [ -n "${TMUX:-}" ] && echo "note         this window is inside tmux (see the top of this script)"
   if [ -z "$DEVICE" ]; then echo "board        DEVICE_BASE_URL is not set"; return; fi
   why=$(can_reach 2>&1) && echo "board        reachable from this window" || echo "board        NOT reachable from this window: $why"
@@ -67,6 +78,10 @@ case "${1:-up}" in
       MOSAICO_STATE_URL="$LOCAL/device-state" MOSAICO_SUMMARY_URL="$LOCAL/summary" MOSAICO_ASK_URL="$LOCAL/ask" \
       SEKERIN_BIN="${SEKERIN_BIN:-$(command -v sekerinshotto)}" PAN_BIN="${PAN_BIN:-$(command -v pan)}" \
       nohup python3 server/talk.py >> "$LOGS/talk.log" 2>&1 &)
+    if [ -n "$RADAR_FILE" ]; then   # the web app reads the file; the board gets the radar when it changes
+      (cd "$ROOT" && MOSAICO_URL="$DEVICE" nohup python3 device/tools/radar_feed.py --every 2 --out "$RADAR_FILE" --device \
+        >> "$LOGS/radar.log" 2>&1 &)
+    fi
     sleep 2; status ;;
   *) sed -n '2,8p' "$0" ;;
 esac

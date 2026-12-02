@@ -43,6 +43,7 @@ types/               Shared TypeScript route/component contracts
 - `chat-completions.ts`: server-side custom LLM SSE handler factory, shared by the route and contract tests.
 - `agora.ts`: default constants (`DEFAULT_AGENT_UID`).
 - `twin/format.ts`: `environmentRows`, display rows for whichever twin environment fields are present.
+- `twin/radar-feed.ts`: reads the Mac's radar feed (`MOSAICO_RADAR_FILE`) for the device's twin; keeps only the feed's node labels, empty when stale (15 s) or malformed.
 - `twin/radar.ts`: `radarFraction`/`radarPoint`, reapan's rssi-to-distance formula shared with the device (contracts section 1); the angle is for drawing only.
 - `twin/face.ts`: `FACE_MOODS` (ported from the device's face.lua), `mixFace` for mood transitions, `drawFace` for canvas.
 - `twin/scene.ts`: `twinScene`, the pure mapping from twin state to what the 3D twin shows (screen mode and lines, LED colour, tilt from `accel`, lift, PIR, light), mirroring the device's `ui.lua`. `DEVICE_AXES` mirrors face.lua's unchecked axis signs. Checked by `scripts/verify-twin-scene.ts`.

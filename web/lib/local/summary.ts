@@ -9,7 +9,8 @@ import { buildProgress } from '@/lib/diet/progress';
 import { lastScan } from '@/lib/scan/pipeline';
 import { teamConfigured } from '@/lib/team/devself';
 import { mockTwinState } from '@/lib/twin/mock';
-import type { TwinState } from '@/lib/twin/types';
+import { radarConfigured } from '@/lib/twin/radar-feed';
+import { RADAR_RINGS, type TwinState } from '@/lib/twin/types';
 
 // GET /api/local/summary: the twin and the linked member's day as one small
 // JSON, for tools on this Mac that have no browser session (the panvim panel).
@@ -58,7 +59,9 @@ export function createLocalSummaryHandler(fetchImpl: typeof fetch = fetch, now: 
 
     const t = now();
     if (!cached || t.getTime() - cached.at > TWIN_TTL_MS) {
-      cached = { at: t.getTime(), twin: (await readDeviceTwin(fetchImpl, now)) ?? { ...mockTwinState(t), device: { online: false, operator: null, battery: null } } };
+      // No radar here: this summary feeds voice answers, and a tap could read out nearby devices' names.
+      const noRadar = () => ({ rings: RADAR_RINGS, nodes: [], scannedAt: null });
+      cached = { at: t.getTime(), twin: (await readDeviceTwin(fetchImpl, now, noRadar)) ?? { ...mockTwinState(t), device: { online: false, operator: null, battery: null } } };
     }
     const twin = cached.twin;
     const real = twin.source === 'device';
@@ -83,7 +86,7 @@ export function createLocalSummaryHandler(fetchImpl: typeof fetch = fetch, now: 
       },
       lastScan: scan && { summary: scan.summary, level: scan.level, capturedAt: scan.capturedAt },
       // What this build can do, for the model panel; and whether team by voice can work right now.
-      features: { team: teamConfigured() },
+      features: { team: teamConfigured(), radar: radarConfigured() },
       team: { signedIn: member ? codeFor(member, t.getTime()) !== null : null },
     });
   };

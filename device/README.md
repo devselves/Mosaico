@@ -10,7 +10,7 @@ The ESP-Mosaico side of ScamSOS: the environment awareness lane. See [docs/contr
 | `skills/mosaico_twin/scripts/dev/` | probe scripts, started with `POST /api/lua/twin/dev {"name": ...}` |
 | `skills/mosaico_twin/scripts/lib/` | pure logic, tested on the Mac: `pose.lua`, `face.lua`, `radar.lua`, `modules.lua`, `clip.lua` |
 | `tools/mosaico.py` | a small client for the device's HTTP API: files, twin routes, deploy, boot rule, restart, voice clip levels |
-| `tools/radar_feed.py` | turns reapan's BLE `scan.json` into twin radar nodes for the device; what works and what is missing is in [docs/radar.md](../docs/radar.md) |
+| `tools/radar_feed.py` | turns reapan's BLE `scan.json` into twin radar nodes for the web app (`MOSAICO_RADAR_FILE`) and the device; `tools/mosaico-up` runs it. What works and what is missing: [docs/radar.md](../docs/radar.md) |
 | `tests/` | `lua device/tests/test_logic.lua` and `python3 device/tests/test_radar_feed.py` |
 | `backup/router_rules.stock.json` | the board's router rules as shipped, to restore if ours break something |
 

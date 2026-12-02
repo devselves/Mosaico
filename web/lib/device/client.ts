@@ -4,8 +4,8 @@ import { normalizeActivity } from '@/lib/device/activity';
 import { readSharedState } from '@/lib/device/poller';
 import { resolveMood } from '@/lib/twin/face';
 import { mockTwinState } from '@/lib/twin/mock';
+import { readRadarFeed } from '@/lib/twin/radar-feed';
 import {
-  RADAR_RINGS,
   TWIN_VERSION,
   type EnvironmentState,
   type Pose,
@@ -114,8 +114,15 @@ export async function readDeviceState(since = 0): Promise<unknown> {
   return base ? readSharedState(base, since) : null;
 }
 
-/** The twin from the device, or null when it isn't configured or doesn't answer in time. */
-export async function readDeviceTwin(fetchImpl: typeof fetch = fetch, now = () => new Date()): Promise<TwinState | null> {
+/**
+ * The twin from the device, or null when it isn't configured or doesn't answer in time. The radar comes from
+ * the Mac's feed (lib/twin/radar-feed.ts), not from the device, and is empty while that feed is off.
+ */
+export async function readDeviceTwin(
+  fetchImpl: typeof fetch = fetch,
+  now = () => new Date(),
+  radar = (at: Date) => readRadarFeed(at.getTime()),
+): Promise<TwinState | null> {
   const base = deviceBase();
   if (!base) return null;
   try {
@@ -123,13 +130,14 @@ export async function readDeviceTwin(fetchImpl: typeof fetch = fetch, now = () =
     const parts = normalizeDeviceState(raw);
     if (!parts) return null;
     const activity = normalizeActivity(raw?.activity);
+    const at = now();
     return {
       version: TWIN_VERSION,
       source: 'device',
-      updatedAt: now().toISOString(),
+      updatedAt: at.toISOString(),
       ...parts,
-      // The radar (#17) and the scan result (#32) don't come from the device; never mix in mock values.
-      radar: { rings: RADAR_RINGS, nodes: [], scannedAt: null },
+      // The scan result (#32) doesn't come from the device, and neither do mock values.
+      radar: radar(at),
       verdict: null,
       ...(activity ? { activity } : {}),
     };

@@ -1,4 +1,5 @@
 """Checks for device/tools/radar_feed.py against a fake reapan state folder. Run: python3 device/tests/test_radar_feed.py"""
+import importlib.util
 import json
 import os
 import pathlib
@@ -42,7 +43,25 @@ def main() -> None:
     pathlib.Path(d, "scan.json").write_text(json.dumps({"at": now - 60, "devices": devices}))
     stale, _ = run(d)
     assert stale["nodes"] == [] and stale["scannedAt"] is None, "an old snapshot means the scanner is offline"
+    check_sender(radar)
     print("radar_feed: all checks passed")
+
+
+def check_sender(radar: dict) -> None:
+    """The device gets the radar only when its picture changes, at most every MIN_GAP s, and again after RESEND s."""
+    spec = importlib.util.spec_from_file_location("radar_feed", TOOL)
+    feed = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(feed)
+    s = feed.Sender()
+    assert s.due(radar, 0.0), "the first radar is sent"
+    s.done(radar, 0.0)
+    jitter = {**radar, "nodes": [{**n, "rssi": n["rssi"] + 1} for n in radar["nodes"]]}
+    moved = {**radar, "nodes": [{**n, "rssi": n["rssi"] - 12} for n in radar["nodes"]]}
+    assert not s.due(moved, feed.MIN_GAP - 0.1), "never twice within MIN_GAP"
+    assert not s.due(jitter, feed.MIN_GAP + 1), "a 1 dB wobble is not a change"
+    assert s.due(moved, feed.MIN_GAP + 1), "a node that moved a ring is sent"
+    assert s.due({**radar, "nodes": []}, feed.MIN_GAP + 1), "an emptied radar is sent"
+    assert s.due(radar, feed.RESEND), "an unchanged radar is sent again after RESEND"
 
 
 if __name__ == "__main__":

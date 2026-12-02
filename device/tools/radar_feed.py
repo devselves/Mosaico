@@ -7,9 +7,13 @@ matches the terminal one. No raw Bluetooth address and no advertised name of a s
 script: nodes carry a short hash label, and a name only when the user registered the device in reapan.
 
     radar_feed.py                       print one RadarState
-    radar_feed.py --out FILE            write it atomically to FILE (the web app does not read it yet: docs/radar.md)
+    radar_feed.py --out FILE            write it atomically to FILE (the web app reads MOSAICO_RADAR_FILE)
     radar_feed.py --device              also POST it to the device (MOSAICO_URL)
-    radar_feed.py --every 2 --out FILE --device    keep going
+    radar_feed.py --every 2 --out FILE --device    keep going (tools/mosaico-up runs this)
+
+The device shares a small command queue with the voice job, so with --every it is sent only when the picture
+changes (a node comes or goes, or moves STEP dB), at most every MIN_GAP seconds, and again every RESEND seconds
+in case the device restarted and lost it. The file is written every time.
 
 Reads DEVICE_MCP_STATE (default ~/.local/share/device-mcp), like reapan itself.
 """
@@ -35,6 +39,9 @@ NEW_FOR = 30.0       # reapan: a new node flares this long
 NEW_MIN_RSSI = -60   # reapan: a new flare needs a close signal
 STALE = 5.0          # reapan: a snapshot older than this means the scanner is offline
 MAX_NODES = 24
+MIN_GAP = 4.0        # seconds between posts to the device
+RESEND = 60.0        # post an unchanged radar again after this long
+STEP = 5             # dB: a smaller move of one node is not worth a post
 
 
 def angle_of(key: str) -> float:
@@ -116,17 +123,47 @@ def write_atomic(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def post_device(radar: dict) -> str:
+def picture(radar: dict) -> dict:
+    """What the device draws: each node's signal and flags, by label."""
+    return {n["id"]: (n["rssi"], bool(n.get("owned")), bool(n.get("isNew"))) for n in radar["nodes"]}
+
+
+def changed(old: dict | None, new: dict) -> bool:
+    """A node came, went or changed its flags, or its signal moved by STEP dB or more since it was sent."""
+    if old is None or old.keys() != new.keys():
+        return True
+    return any(old[k][1:] != new[k][1:] or abs(old[k][0] - new[k][0]) >= STEP for k in new)
+
+
+class Sender:
+    """Decides when the device needs the radar again; see the module docstring."""
+
+    def __init__(self) -> None:
+        self.sent: dict | None = None
+        self.at = float("-inf")
+
+    def due(self, radar: dict, now: float) -> bool:
+        if now - self.at < MIN_GAP:
+            return False
+        return changed(self.sent, picture(radar)) or now - self.at >= RESEND
+
+    def done(self, radar: dict, now: float) -> None:
+        self.sent, self.at = picture(radar), now
+
+
+def post_device(radar: dict) -> tuple[bool, str]:
     base = os.environ.get("MOSAICO_URL", "").rstrip("/")
     if not base:
-        return "skipped: MOSAICO_URL not set"
+        return False, "skipped: MOSAICO_URL not set"
     req = urllib.request.Request(base + "/api/lua/twin/radar", data=json.dumps(radar).encode(), method="POST")
     req.add_header("Content-Type", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=3) as resp:
-            return f"device {resp.status}"
+            return 200 <= resp.status < 300, f"device {resp.status}"
+    except urllib.error.HTTPError as err:
+        return False, f"device {err.code}"
     except (urllib.error.URLError, OSError) as err:
-        return f"device unreachable: {err}"
+        return False, f"device unreachable: {getattr(err, 'reason', err)}"
 
 
 def main() -> None:
@@ -136,15 +173,25 @@ def main() -> None:
     ap.add_argument("--every", type=float, default=0, help="repeat every N seconds")
     args = ap.parse_args()
 
+    sender, last_note = Sender(), None
     while True:
         radar = build()
         if args.out:
             write_atomic(args.out, radar)
-        note = post_device(radar) if args.device else ""
-        if not args.out or not args.every:
-            print(json.dumps(radar) if not args.every else f"{len(radar['nodes'])} nodes {note}", flush=True)
         if not args.every:
+            if args.device:
+                post_device(radar)
+            print(json.dumps(radar), flush=True)
             return
+        if not args.out and not args.device:
+            print(f"{len(radar['nodes'])} nodes", flush=True)
+        if args.device and sender.due(radar, time.monotonic()):
+            ok, note = post_device(radar)
+            if ok:
+                sender.done(radar, time.monotonic())
+            if note != last_note:       # only changes, so a long run keeps a short log
+                print(f"{time.strftime('%H:%M:%S')} {note}", flush=True)
+                last_note = note
         time.sleep(max(0.5, args.every))
 
 

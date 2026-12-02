@@ -574,6 +574,56 @@ async function verifyRadarPlacement() {
   assert(right.x > 0 && Math.abs(right.y) < 1e-9, 'angle 90 should draw to the right (clockwise)');
 }
 
+async function verifyRadarFeed() {
+  const { parseRadarFeed, readRadarFeed, RADAR_STALE_MS, radarConfigured } = await import('../lib/twin/radar-feed');
+  const now = Date.parse('2026-12-03T04:00:10.000Z');
+  const feed = {
+    rings: [-50, -70, -90],
+    scannedAt: '2026-12-03T04:00:05.000Z',
+    nodes: [
+      { id: 'n1a2b', name: 'My headphones', rssi: -45, angle: 30, owned: true },
+      { id: 'n9f00', rssi: -58.4, angle: 400, isNew: true },
+      { id: 'AA:BB:CC:00:00:01', rssi: -60, angle: 10 },
+      { id: 'n0001', rssi: 'strong', angle: 10 },
+      { id: 'n0002', name: 'x'.repeat(80), rssi: -70, angle: 200, owned: 'yes' },
+    ],
+  };
+
+  const fresh = parseRadarFeed(feed, now);
+  assert(fresh.scannedAt === feed.scannedAt, 'a fresh feed should keep its scan time');
+  assert(
+    JSON.stringify(fresh.nodes.map((n) => n.id)) === JSON.stringify(['n1a2b', 'n9f00', 'n0002']),
+    'only nodes with the feed label shape and a numeric rssi should be kept (never a Bluetooth address)',
+  );
+  assert(fresh.nodes[0].owned === true && fresh.nodes[0].name === 'My headphones', 'owned and name should pass through');
+  assert(fresh.nodes[1].rssi === -58 && fresh.nodes[1].angle === 40 && fresh.nodes[1].isNew === true, 'rssi rounds, angle wraps');
+  assert(fresh.nodes[2].name?.length === 40 && fresh.nodes[2].owned === undefined, 'a long name is cut and only owned: true counts');
+
+  const stale = parseRadarFeed(feed, now + RADAR_STALE_MS);
+  assert(stale.nodes.length === 0 && stale.scannedAt === null, 'a feed older than the stale limit should give an empty radar');
+  for (const bad of [null, 'x', { ...feed, scannedAt: 'soon' }, { ...feed, nodes: 'n1a2b' }]) {
+    assert(parseRadarFeed(bad, now).nodes.length === 0, 'a malformed feed should give an empty radar');
+  }
+  const many = { ...feed, nodes: Array.from({ length: 40 }, (_, i) => ({ id: `n${i.toString(16).padStart(4, '0')}`, rssi: -60, angle: i })) };
+  assert(parseRadarFeed(many, now).nodes.length === 24, 'at most 24 nodes');
+  assert(JSON.stringify(parseRadarFeed({ ...feed, rings: [] }, now).rings) === '[-50,-70,-90]', 'bad rings fall back');
+
+  assert(readRadarFeed(now, null).nodes.length === 0, 'no file configured gives an empty radar');
+  assert(readRadarFeed(now, '/feed.json', () => JSON.stringify(feed)).nodes.length === 3, 'the file is read and parsed');
+  const missing = readRadarFeed(now, '/feed.json', () => {
+    throw new Error('ENOENT');
+  });
+  assert(missing.nodes.length === 0, 'a missing file gives an empty radar');
+
+  const before = process.env.MOSAICO_RADAR_FILE;
+  delete process.env.MOSAICO_RADAR_FILE;
+  assert(!radarConfigured(), 'the radar feature is off without MOSAICO_RADAR_FILE');
+  process.env.MOSAICO_RADAR_FILE = '~/.mosaico/radar.json';
+  assert(radarConfigured(), 'the radar feature is on with MOSAICO_RADAR_FILE');
+  if (before === undefined) delete process.env.MOSAICO_RADAR_FILE;
+  else process.env.MOSAICO_RADAR_FILE = before;
+}
+
 async function verifyFaceMoods() {
   const { FACE_MOODS, faceParams, mixFace, resolveMood } = await import('../lib/twin/face');
   const moods = ['calm', 'busy', 'think', 'alert', 'focus'] as const;
@@ -1022,6 +1072,9 @@ async function verifyDeviceProxy() {
     assert(twin?.source === 'device', 'with a device the twin source should be "device"');
     assert(twin.face.mood === 'focus' && twin.environment.heading === 212, 'the twin should carry the device state');
     assert(twin.radar.nodes.length === 0 && twin.verdict === null, 'radar and verdict should not mix in mock values');
+    const live = { rings: [-50, -70, -90], nodes: [{ id: 'n1a2b', rssi: -50, angle: 0 }], scannedAt: '2026-12-03T04:00:00.000Z' };
+    const withFeed = await readDeviceTwin(fakeDevice, () => new Date(), () => live);
+    assert(withFeed?.radar.nodes[0]?.id === 'n1a2b', "the device's twin should carry the Mac's radar feed");
     const failing = (async () => Response.json({ ok: false }, { status: 503 })) as typeof fetch;
     assert((await readDeviceTwin(failing)) === null, 'a device error should give no twin (the route then serves the mock)');
     mode = 'down';
@@ -2021,6 +2074,7 @@ async function main() {
   await verifySignIn();
   await verifyFaceMoods();
   await verifyRadarPlacement();
+  await verifyRadarFeed();
   await verifyHealthRoute();
   await verifyTwinRouteAndEnvironmentRows();
   await verifyGenerateAgoraTokenRoute();

@@ -4,6 +4,7 @@ The radar shows what is nearby: Bluetooth LE devices around the Mac, drawn as do
 
 Status as of 2026-12-03:
 - The feed now reaches both the board and the web app, and `tools/mosaico-up` starts it.
+- A button in the Twin panel puts the radar on the board's screen and the face back.
 - The drawing is built and tested on the board, in the web panel and in the 3D twin.
 - **Real nodes have not been seen on any screen yet.** That needs the steps in [Run it](#run-it) on the Mac.
 
@@ -35,6 +36,7 @@ and the 3D twin's screen               and no scan result is up
 | Board routes | `twin.lua`: `POST /radar`, `POST /view` | Built; the board accepts them and its state reports the view. `/radar` drops nodes from the end of the list until the message fits the 2048-byte queue item; the feed puts the weakest last. |
 | Board drawing | `ui.lua` + `lib/radar.lua` | Built and tested on the Mac with a fake screen. Rings, a centre dot, then one dot per node: green for a device registered as owned, larger orange for a new one, grey for the rest. **Not yet seen on the board's screen.** |
 | Web panel | `web/components/TwinRadar.tsx` in `TwinPanel.tsx` | Built and checked (`verifyRadarPlacement`). The six strongest nodes are numbered to match the Nearby list. |
+| Screen switch | `TwinPanel.tsx`: "Radar on the device" / "Face on the device" | Built; it posts `view` through the members-only device proxy. It shows only for a live device that reports its screen, so never on mock data. Type checked and built; not yet clicked against the board. |
 | 3D twin | `web/lib/twin/three-twin.ts`, `scene.ts` | Built and checked (`verify-twin-scene.ts`). Its screen switches to the radar when the board reports `view: "radar"`, and draws the twin state's rings and nodes. |
 | Model panel | `GET /api/local/summary` `features.radar` | On while `MOSAICO_RADAR_FILE` is set, which marks "radar feed to the board" done in `tools/model`. |
 
@@ -50,8 +52,7 @@ and the 3D twin's screen               and no scan result is up
 ## Gaps
 
 1. **Nothing has been seen on a screen yet.** The web side is checked with fake feeds and the board side with a fake screen.
-2. **Nothing switches the board to the radar view** except a direct `POST /api/lua/twin/view`. The web proxy allows that route, but no button calls it, and the board has no key for it.
-3. **Board load is not measured.** The feed's posts share the board with the web app's reads (about one a second) and the voice job. Compare the model panel's stall count with the feed on and off. If stalls rise, drop `--device` from `tools/mosaico-up` and post only while the view is the radar.
+2. **Board load is not measured.** The feed's posts share the board with the web app's reads (about one a second) and the voice job. Compare the model panel's stall count with the feed on and off. If stalls rise, drop `--device` from `tools/mosaico-up` and post only while the view is the radar.
 
 ## Run it
 
@@ -64,7 +65,7 @@ and the 3D twin's screen               and no scan result is up
 2. From Terminal.app (not tmux), with the Mac on the board's network and kept awake, run `tools/mosaico-up`. It restarts the web app, direct talk and the feed. `tools/mosaico-up status` then shows `radar feed running`.
 3. Open `radar-popup` and leave it open. `status` shows `BLE scanner scanning` while it is.
 4. The Twin panel's Nearby list and radar fill within a few seconds.
-5. Switch the board's screen to the radar, and back:
+5. Click **Radar on the device** in the Twin panel's Nearby section, and **Face on the device** to go back. Without the web app:
 
    ```bash
    export MOSAICO_URL=http://<device-ip>     # never commit it

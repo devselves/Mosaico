@@ -74,6 +74,24 @@ export function TwinPanel() {
       setLinking(false);
     }
   }, []);
+  // Put the radar on the device's own screen, or the face back (docs/radar.md).
+  const [switching, setSwitching] = useState(false);
+  const setBoardView = useCallback(async (view: 'face' | 'radar') => {
+    setSwitching(true);
+    try {
+      const res = await fetch('/api/device/view', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ view }),
+      });
+      if (res.ok) setTwin((prev) => (prev?.screen ? { ...prev, screen: { ...prev.screen, view } } : prev));
+    } catch {
+      // The next twin poll shows the true state.
+    } finally {
+      setSwitching(false);
+    }
+  }, []);
   const scanOnAim = useCallback(() => scan(false), [scan]);
   useScanOnLift(scanOnAim);
 
@@ -133,6 +151,8 @@ export function TwinPanel() {
     .filter((n) => Number.isFinite(n.rssi))
     .sort((a, b) => b.rssi - a.rssi);
   const nodes = allNodes.slice(0, MAX_NODES);
+  // Only a live device reports its screen; the mock has none.
+  const radarOnBoard = twin.screen?.view === 'radar';
 
   return (
     <CommandCentrePanel title="Twin">
@@ -183,9 +203,21 @@ export function TwinPanel() {
         )}
 
         <div className="flex flex-col gap-1">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Nearby
-          </h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Nearby
+            </h3>
+            {twin.source === 'device' && twin.screen && (
+              <button
+                type="button"
+                onClick={() => void setBoardView(radarOnBoard ? 'face' : 'radar')}
+                disabled={switching}
+                className="rounded border border-border px-2 py-0.5 text-xs hover:bg-muted disabled:opacity-60"
+              >
+                {radarOnBoard ? 'Face on the device' : 'Radar on the device'}
+              </button>
+            )}
+          </div>
           {nodes.length > 0 && (
             <TwinRadar rings={radar?.rings} nodes={allNodes} labelled={nodes.length} />
           )}
